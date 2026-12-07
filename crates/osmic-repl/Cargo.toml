@@ -23,7 +23,7 @@ quick-xml = "0.42"
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-ureq = "3.4"
+ureq = "3.6"
 
 [dev-dependencies]
 osmpbf = { workspace = true }

@@ -129,9 +129,14 @@ dense node store alone reserved 97 GB).
   `--all-tags` is given, as for PBF input.
 - Replication timestamps are parsed and formatted with jiff. Any RFC 3339
   instant is accepted, and state files keep the canonical `Z` form.
+- The replication client (ureq 3.6) uses rustls with the aws-lc-rs crypto
+  provider in place of ring, which adds post-quantum key exchange.
 
 ### Fixed
 
+- Security: rustls 0.23.48, rustls-webpki 0.103.17 and webpki-roots 1.0.12
+  fix RUSTSEC-2026-0346, -0347, -0348, -0349, -0381 and -0382 in the
+  replication client's TLS.
 - Ways crossing tile edges keep every piece; features near an edge reach the
   neighbouring tile's buffer; MVT winding is enforced.
 - Invalid UTF-8 in a PBF string table no longer drops an element's remaining

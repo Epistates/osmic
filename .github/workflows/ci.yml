@@ -108,8 +108,11 @@ jobs:
           tool: cargo-fuzz
       - name: run every target for 60 s
         run: |
+          # The installed cargo-fuzz is a musl build, and it builds for its
+          # own target unless told otherwise; the sanitizers need the host's.
+          host=$(rustc +nightly -vV | sed -n 's/^host: //p')
           for target in $(cargo +nightly fuzz list); do
-            cargo +nightly fuzz run -O "$target" -- -max_total_time=60 -rss_limit_mb=2048
+            cargo +nightly fuzz run --target "$host" -O "$target" -- -max_total_time=60 -rss_limit_mb=2048
           done
 
   coverage:
