@@ -148,8 +148,16 @@ enum Group {
 }
 
 /// Streaming PBF writer.
+///
+/// Blocks are buffered: call [`PbfWriter::finish`] to write the last ones.
+/// Dropping the writer without it discards them. After any write error the
+/// writer is poisoned: every later call fails, since a retry could write a
+/// block twice or leave a torn one in the output.
+#[must_use = "dropping a PbfWriter discards pending blocks; call finish()"]
 pub struct PbfWriter<W: Write> {
     out: W,
+    /// Set once writing to `out` has failed.
+    poisoned: bool,
     locations_on_ways: bool,
     group: Option<Group>,
     strings: StringTable,
@@ -231,6 +239,7 @@ impl<W: Write> PbfWriter<W> {
         out.write_all(&frame_blob("OSMHeader", &header)?)?;
         Ok(Self {
             out,
+            poisoned: false,
             locations_on_ways: options.locations_on_ways,
             group: None,
             strings: StringTable::default(),
@@ -250,6 +259,7 @@ impl<W: Write> PbfWriter<W> {
     /// bytes (strings included), flushing the current block first if the
     /// element would not fit.
     fn begin(&mut self, group: Group, size: usize) -> io::Result<()> {
+        self.check()?;
         if size > MAX_ELEMENT_BYTES {
             return Err(too_large("element", size));
         }
@@ -476,7 +486,9 @@ impl<W: Write> PbfWriter<W> {
     pub fn write_raw_blob(&mut self, framed: &[u8]) -> io::Result<()> {
         self.flush_block()?;
         self.write_pending()?;
-        self.out.write_all(framed)
+        self.out
+            .write_all(framed)
+            .inspect_err(|_| self.poisoned = true)
     }
 
     fn put_tags(&mut self, buf: &mut Vec<u8>, tags: &[(&str, &str)]) {
@@ -504,7 +516,18 @@ impl<W: Write> PbfWriter<W> {
         put_bytes(buf, 4, &info);
     }
 
+    /// Fail if an earlier write to the output failed.
+    fn check(&self) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other(
+                "PBF writer is unusable after an earlier write error",
+            ));
+        }
+        Ok(())
+    }
+
     fn flush_block(&mut self) -> io::Result<()> {
+        self.check()?;
         let Some(group) = self.group.take() else {
             return Ok(());
         };
@@ -562,6 +585,13 @@ impl<W: Write> PbfWriter<W> {
 
     /// Compress pending blocks in parallel and write them in order.
     fn write_pending(&mut self) -> io::Result<()> {
+        self.check()?;
+        let result = self.write_pending_blocks();
+        self.poisoned = result.is_err();
+        result
+    }
+
+    fn write_pending_blocks(&mut self) -> io::Result<()> {
         let framed: Vec<Vec<u8>> = self
             .pending
             .par_iter()
@@ -999,5 +1029,50 @@ mod tests {
         assert_eq!(crate::pbf::location(0, 440_000_000_000), None);
         assert_eq!(crate::pbf::location(i64::from(i32::MAX) * 100, 0), None);
         assert_eq!(crate::pbf::location(181_000_000_000, 0), None);
+    }
+
+    /// Sink that fails its `fail_on`-th write call once, then works again.
+    struct Flaky {
+        bytes: Vec<u8>,
+        calls: usize,
+        fail_on: usize,
+    }
+
+    impl Write for Flaky {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.calls == self.fail_on {
+                return Err(io::Error::other("disk hiccup"));
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_flush_poisons_the_writer_instead_of_duplicating_blocks() {
+        // Calls: 1 header, 2 first block, 3 second block (fails).
+        let sink = Flaky {
+            bytes: Vec::new(),
+            calls: 0,
+            fail_on: 3,
+        };
+        let mut w = PbfWriter::new(sink, &PbfWriterOptions::new()).expect("header");
+        for i in 0..9_000i64 {
+            w.write_node(i + 1, FixedCoord::new(i as i32, 0), &[])
+                .expect("node");
+        }
+        w.write_raw_blob(&[]).expect_err("the second block fails");
+        let written = w.out.bytes.len();
+        // A retry must not write the first block again, or anything else.
+        w.write_raw_blob(&[]).expect_err("poisoned");
+        w.write_node(99_999, FixedCoord::new(0, 0), &[])
+            .expect_err("poisoned");
+        assert_eq!(w.out.bytes.len(), written);
+        assert!(w.finish().is_err(), "poisoned");
     }
 }
