@@ -25,7 +25,7 @@ use quick_xml::{Reader, XmlVersion};
 use osmic_core::{FixedCoord, OsmId, OsmType};
 use osmic_osm::pbf::ElementMeta;
 
-use crate::error::ReplError;
+use crate::error::{ReplError, snippet};
 use crate::state::parse_iso8601;
 
 /// The kind of change.
@@ -278,8 +278,12 @@ impl Attrs<'_> {
 
     fn parse<T: std::str::FromStr>(&self, element: &str, name: &str) -> Result<T, ReplError> {
         let raw = self.required(element, name)?;
-        raw.parse()
-            .map_err(|_| ReplError::Osc(format!("<{element}> has invalid {name}=\"{raw}\"")))
+        raw.parse().map_err(|_| {
+            ReplError::Osc(format!(
+                "<{element}> has invalid {name}=\"{}\"",
+                snippet(raw)
+            ))
+        })
     }
 
     fn optional<T: std::str::FromStr>(
@@ -298,7 +302,7 @@ fn attrs<'a>(e: &'a BytesStart<'_>) -> Result<Attrs<'a>, ReplError> {
     let mut pairs = Vec::new();
     let mut seen = [false; KNOWN_ATTRIBUTES.len()];
     for a in e.attributes().with_checks(false) {
-        let a = a.map_err(|err| ReplError::Osc(err.to_string()))?;
+        let a = a.map_err(|err| ReplError::Osc(snippet(&err.to_string())))?;
         let key = a.key.into_inner();
         if let Some(i) = KNOWN_ATTRIBUTES.iter().position(|k| *k == key) {
             if seen[i] {
@@ -310,7 +314,7 @@ fn attrs<'a>(e: &'a BytesStart<'_>) -> Result<Attrs<'a>, ReplError> {
         // entities surface as `Event::GeneralRef` and are rejected.
         let value = a
             .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|err| ReplError::Osc(err.to_string()))?
+            .map_err(|err| ReplError::Osc(snippet(&err.to_string())))?
             .into_owned();
         pairs.push((key, value));
     }
@@ -381,14 +385,19 @@ fn coordinate(a: &Attrs<'_>, name: &str, limit: f64) -> Result<f64, ReplError> {
 
 /// Metadata from an object's attributes, if it has any.
 fn meta(a: &Attrs<'_>, element: &str) -> Result<Option<ElementMeta>, ReplError> {
+    // `i32` is deliberate: OSM versions are int32 (the PBF `Info.version`
+    // field and libosmium's `object_version_type` are 32-bit signed), so a
+    // larger value is malformed input, not a legitimate version.
     let version: Option<i32> = a.optional(element, "version")?;
-    let timestamp =
-        match a.get("timestamp") {
-            Some(t) => Some(parse_iso8601(t).ok_or_else(|| {
-                ReplError::Osc(format!("<{element}> has invalid timestamp=\"{t}\""))
-            })?),
-            None => None,
-        };
+    let timestamp = match a.get("timestamp") {
+        Some(t) => Some(parse_iso8601(t).ok_or_else(|| {
+            ReplError::Osc(format!(
+                "<{element}> has invalid timestamp=\"{}\"",
+                snippet(t)
+            ))
+        })?),
+        None => None,
+    };
     let changeset: Option<i64> = a.optional(element, "changeset")?;
     let uid: Option<i32> = a.optional(element, "uid")?;
     let user = a.get("user");
@@ -470,7 +479,11 @@ pub fn parse_osc_with(
 
     loop {
         let event = xml.read_event_into(&mut buf).map_err(|e| {
-            ReplError::Osc(format!("XML error at byte {}: {e}", xml.error_position()))
+            ReplError::Osc(format!(
+                "XML error at byte {}: {}",
+                xml.error_position(),
+                snippet(&e.to_string())
+            ))
         })?;
         let is_empty = matches!(event, Event::Empty(_));
         match event {
@@ -562,7 +575,8 @@ pub fn parse_osc_with(
                                     "relation" => OsmType::Relation,
                                     other => {
                                         return Err(ReplError::Osc(format!(
-                                            "unknown member type {other:?}"
+                                            "unknown member type {:?}",
+                                            snippet(other)
                                         )));
                                     }
                                 };

@@ -78,7 +78,12 @@ fn run(args: Args) -> Result<(), String> {
         Some(path) => {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("reading style {}: {e}", path.display()))?;
-            Style::from_json(&text).map_err(|e| format!("style {}: {e}", path.display()))?
+            let (style, skipped) = Style::from_json_lenient(&text)
+                .map_err(|e| format!("style {}: {e}", path.display()))?;
+            for skip in &skipped {
+                tracing::warn!(style = %path.display(), "skipped: {skip}");
+            }
+            style
         }
         None => osmic_style::default_style(),
     };

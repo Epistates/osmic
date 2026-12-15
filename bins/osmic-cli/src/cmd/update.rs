@@ -24,7 +24,8 @@ pub struct UpdateArgs {
 
     /// Replication base URL (overrides the one in the PBF header), e.g.
     /// https://planet.openstreetmap.org/replication/minute/ or a Geofabrik
-    /// region's …-updates/ directory
+    /// region's …-updates/ directory. A URL from the PBF header is refused
+    /// if its host is local or private; name such a server here instead.
     #[arg(long)]
     pub server: Option<String>,
 

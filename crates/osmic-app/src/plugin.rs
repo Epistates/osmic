@@ -18,9 +18,10 @@ use crate::error::BoxError;
 ///    [`App::resource`]).
 /// 3. The runner (see [`App::set_runner`]).
 /// 4. [`cleanup`](Self::cleanup), in reverse order, exactly once for every
-///    plugin whose `build` succeeded — also when a later step fails. A
-///    plugin whose `build` fails is not cleaned up, so it should release
-///    what it acquired before returning the error.
+///    plugin whose `build` was called — also when a later step fails. A
+///    plugin whose `build` fails is cleaned up too (as one whose `finish`
+///    fails is), so `cleanup` must cope with a plugin that stopped part-way
+///    through `build`.
 ///
 /// Hooks must not call [`App::run`] or [`App::cleanup`]; doing so makes the
 /// build fail with [`AppError::Reentrant`](crate::AppError::Reentrant).
@@ -33,9 +34,9 @@ pub trait Plugin: Send + Sync + 'static {
     /// # Errors
     ///
     /// A failure aborts [`App::build`] with [`AppError::Plugin`](crate::AppError::Plugin).
-    /// This plugin's [`cleanup`](Self::cleanup) does not run, so release
-    /// whatever `build` acquired before returning the error (the same goes
-    /// for a panic).
+    /// This plugin's [`cleanup`](Self::cleanup) still runs (like those of
+    /// the plugins built before it), so it releases whatever `build`
+    /// acquired before the error; the same goes for a panic.
     fn build(&self, app: &mut App) -> Result<(), BoxError>;
 
     /// Finalize once every plugin is built.

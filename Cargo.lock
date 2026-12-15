@@ -823,7 +823,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "custom-plugin"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "osmic-app",
 ]
@@ -1967,7 +1967,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "load-pbf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "osmic-core",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "osmic"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "osmic-accel",
  "osmic-app",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-accel"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "dispatch2",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -2722,7 +2722,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csscolorparser",
  "geo",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-extract"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "caseless",
  "csv",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-geo"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "geo",
  "geo-types",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-index"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "memmap2 0.9.12",
  "osmic-core",
@@ -2777,7 +2777,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-osm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "geo",
@@ -2802,7 +2802,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "geo-types",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-repl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "jiff",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-serve"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "bytes",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-style"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "osmic-core",
  "osmic-osm",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-text"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cosmic-text",
  "lru",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "osmic-tiles"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytes",
  "flate2",
@@ -2895,11 +2895,12 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "twox-hash",
 ]
 
 [[package]]
 name = "osmic-viewer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "clap",
@@ -3089,6 +3090,7 @@ dependencies = [
  "integer-encoding",
  "memmap2 0.9.12",
  "moka",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "tokio",
  "twox-hash",
@@ -3449,7 +3451,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "render-static"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "osmic-core",
@@ -4204,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "tile-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "osmic-serve",

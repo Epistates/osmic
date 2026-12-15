@@ -58,6 +58,20 @@ pub enum ReplError {
     #[error("replication URL must not contain credentials (user:password@)")]
     UrlCredentials,
 
+    /// A replication URL taken from the input PBF's header names this
+    /// machine or a private network. The header is untrusted: a crafted file
+    /// could otherwise make the tool request an internal service. Name the
+    /// server explicitly to use such a host (or set
+    /// [`ClientOptions::allow_local_hosts`](crate::ClientOptions::allow_local_hosts)).
+    #[error(
+        "the replication URL in the PBF header points at {host}, a local or private address; \
+         the header is untrusted, so pass the server explicitly (--server) to use it"
+    )]
+    RestrictedHost {
+        /// The host, shortened if it is long.
+        host: String,
+    },
+
     /// The input PBF cannot be updated as it is: it is not sorted, or it
     /// stores node locations on ways.
     #[error("{} cannot be updated: {reason}", path.display())]
@@ -71,4 +85,47 @@ pub enum ReplError {
     /// Reading or writing the PBF failed.
     #[error("OSM data")]
     Osm(#[from] osmic_osm::OsmError),
+}
+
+/// Longest piece of remote-controlled text quoted in an error message.
+const SNIPPET_CHARS: usize = 64;
+
+/// Longest transport error text kept (library messages can be longer than a
+/// quoted value but are still bounded).
+pub(crate) const MESSAGE_CHARS: usize = 200;
+
+/// `text` made safe to quote in an error message: control characters removed
+/// and the length bounded, with `…` marking a cut.
+pub(crate) fn snippet(text: &str) -> String {
+    bounded(text, SNIPPET_CHARS)
+}
+
+/// [`snippet`] with an explicit limit of `max` characters.
+pub(crate) fn bounded(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max + 1)
+        .collect();
+    if out.chars().count() > max {
+        out = out.chars().take(max).collect();
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snippet;
+
+    #[test]
+    fn snippets_are_short_and_printable() {
+        assert_eq!(snippet("abc"), "abc");
+        assert_eq!(snippet("a\u{1b}[2Jb\r\n"), "a[2Jb");
+        let long = "x".repeat(10_000);
+        let s = snippet(&long);
+        assert_eq!(s.chars().count(), 65);
+        assert!(s.ends_with('…'));
+        assert_eq!(snippet(&"y".repeat(64)), "y".repeat(64));
+    }
 }

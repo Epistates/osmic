@@ -26,8 +26,17 @@
 //!   effect on what is drawn here and are dropped on parse.
 //!
 //! Anything else — other layer types, other properties, other expression
-//! operators — fails to parse with a [`StyleError::Unsupported`] naming the
-//! construct and its JSON path; nothing is silently ignored.
+//! operators — fails [`Style::from_json`] with a [`StyleError::Unsupported`]
+//! naming the construct and its JSON path; nothing is silently ignored.
+//!
+//! To load a style written for a fuller renderer (OpenMapTiles-derived or
+//! Maputnik styles, say), use [`Style::from_json_lenient`]. It skips each
+//! unsupported construct at the smallest safe unit and returns it as a
+//! warning: unknown top-level and layer keys, unsupported properties and
+//! properties with unsupported expressions are ignored; layers of an
+//! unsupported type, with an unsupported `filter` or an unusable
+//! `text-field` are dropped, as are unsupported sources. Malformed input is
+//! still an error.
 //!
 //! # Default style
 //!

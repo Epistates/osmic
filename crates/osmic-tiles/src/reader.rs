@@ -8,15 +8,28 @@
 //! bounded cache, so serving a large archive does not re-read and re-inflate
 //! a leaf directory for every tile. [`decompress_tile`] inflates tile data
 //! with a size cap.
+//!
+//! Two backends are offered. [`open_file`] reads with positioned file reads
+//! ([`FileArchiveReader`]): page-cache hits are served on the calling thread
+//! and misses on Tokio's blocking pool, so a slow disk never stalls an async
+//! worker, and truncating the file underneath yields a read error rather than
+//! a crash. It is what a long-running server should use. [`open`] memory-maps
+//! the file ([`ArchiveReader`]): reads of cached data are copy-free, but a
+//! page fault blocks the calling thread and a truncated file raises `SIGBUS`.
+//! It suits short-lived tools such as the viewer.
 
 use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use pmtiles::{AsyncPmTilesReader, Compression, MmapBackend, MokaCache, PmtError};
+use pmtiles::{AsyncPmTilesReader, Compression, FileBackend, MmapBackend, MokaCache, PmtError};
 
 /// A PMTiles archive reader with a bounded leaf-directory cache.
 pub type ArchiveReader = AsyncPmTilesReader<MmapBackend, MokaCache>;
+
+/// Like [`ArchiveReader`], but reading through positioned file reads instead
+/// of a memory map. See [`open_file`].
+pub type FileArchiveReader = AsyncPmTilesReader<FileBackend, MokaCache>;
 
 /// Leaf directories cached by default.
 pub const DEFAULT_DIRECTORY_CACHE: u64 = 256;
@@ -70,18 +83,9 @@ impl OpenArchiveError {
     }
 }
 
-/// Open `path` after validating its header, caching up to
-/// `directory_cache` decoded leaf directories.
-///
-/// The file is memory-mapped: it must not be truncated or rewritten while
-/// the reader (or tile data read from it) is alive. Replace archives by
-/// renaming a new file over the old one.
-///
-/// # Errors
-///
-/// [`OpenArchiveError`] if the file is missing, unreadable, not a PMTiles
-/// v3 archive, or declares sections outside the file.
-pub async fn open(path: &Path, directory_cache: u64) -> Result<ArchiveReader, OpenArchiveError> {
+/// Check that `path` is a readable PMTiles v3 file whose header sections lie
+/// inside it.
+fn validate_file(path: &Path) -> Result<(), OpenArchiveError> {
     let io = |source| OpenArchiveError::Io {
         path: path.to_path_buf(),
         source,
@@ -99,8 +103,52 @@ pub async fn open(path: &Path, directory_cache: u64) -> Result<ArchiveReader, Op
     validate_header(&header[..read], file_len).map_err(|reason| OpenArchiveError::Invalid {
         path: path.to_path_buf(),
         reason,
-    })?;
+    })
+}
+
+/// Open `path` after validating its header, caching up to
+/// `directory_cache` decoded leaf directories.
+///
+/// The file is memory-mapped: it must not be truncated or rewritten while
+/// the reader (or tile data read from it) is alive, or the process can die
+/// with `SIGBUS`. Replace archives by renaming a new file over the old one.
+/// Page faults also block the calling thread, so prefer [`open_file`] in
+/// async servers.
+///
+/// # Errors
+///
+/// [`OpenArchiveError`] if the file is missing, unreadable, not a PMTiles
+/// v3 archive, or declares sections outside the file.
+pub async fn open(path: &Path, directory_cache: u64) -> Result<ArchiveReader, OpenArchiveError> {
+    validate_file(path)?;
     let backend = MmapBackend::try_from(path)
+        .await
+        .map_err(|e| OpenArchiveError::read(path, e))?;
+    let cache = MokaCache::new(directory_cache.max(1));
+    AsyncPmTilesReader::try_from_source_and_cache(backend, cache)
+        .await
+        .map_err(|e| OpenArchiveError::read(path, e))
+}
+
+/// Open `path` after validating its header, reading through positioned file
+/// reads, and caching up to `directory_cache` decoded leaf directories.
+///
+/// Reads never block an async worker on the disk and copy each range into a
+/// fresh buffer, so the file may live on a disk much larger than memory.
+/// Rewriting or truncating the file in place cannot crash the process but may
+/// make reads return mixed data or fail; replace archives by renaming a new
+/// file over the old one, after which the reader keeps serving the old
+/// version until it is reopened. Needs a Tokio runtime.
+///
+/// # Errors
+///
+/// As for [`open`].
+pub async fn open_file(
+    path: &Path,
+    directory_cache: u64,
+) -> Result<FileArchiveReader, OpenArchiveError> {
+    validate_file(path)?;
+    let backend = FileBackend::try_from(path)
         .await
         .map_err(|e| OpenArchiveError::read(path, e))?;
     let cache = MokaCache::new(directory_cache.max(1));
@@ -372,6 +420,18 @@ mod tests {
         }
         let absent = pmtiles::TileCoord::new(2, 0, 0).expect("coord");
         assert!(reader.get_tile(absent).await.expect("read").is_none());
+
+        // The file backend returns the same tiles.
+        let reader = open_file(&path, 4).await.expect("open_file");
+        for (z, x, y) in coords {
+            let tile = reader
+                .get_tile(pmtiles::TileCoord::new(z, x, y).expect("coord"))
+                .await
+                .expect("read")
+                .expect("present");
+            assert_eq!(&tile[..], [z, x as u8, y as u8]);
+        }
+        assert!(reader.get_tile(absent).await.expect("read").is_none());
     }
 
     #[tokio::test]
@@ -386,6 +446,14 @@ mod tests {
         std::fs::write(&bogus, header([10, 100, 0, 0, 0, 0, 0, 0])).expect("write");
         assert!(matches!(
             open(&bogus, 8).await,
+            Err(OpenArchiveError::Invalid { .. })
+        ));
+        assert!(matches!(
+            open_file(&missing, 8).await,
+            Err(OpenArchiveError::NotFound(_))
+        ));
+        assert!(matches!(
+            open_file(&bogus, 8).await,
             Err(OpenArchiveError::Invalid { .. })
         ));
     }

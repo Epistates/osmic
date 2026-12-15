@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use bytes::Bytes;
-use osmic_tiles::reader::{ArchiveReader, OpenArchiveError};
+use osmic_tiles::reader::{FileArchiveReader, OpenArchiveError};
 use pmtiles::{Compression, Header, TileType};
 use serde_json::{Map, Value, json};
 
@@ -20,7 +20,7 @@ const BASE_TOKEN: &str = "@@OSMIC_BASE@@";
 const MAPLIBRE_MAX_ZOOM: u8 = 24;
 
 pub(crate) struct Archive {
-    reader: ArchiveReader,
+    reader: FileArchiveReader,
     pub tile_type: TileType,
     pub tile_compression: Compression,
     pub max_zoom: u8,
@@ -39,7 +39,7 @@ impl Archive {
             source,
         };
         tracing::info!(path = %path.display(), "opening PMTiles archive");
-        let reader = osmic_tiles::reader::open(path, directory_cache)
+        let reader = osmic_tiles::reader::open_file(path, directory_cache)
             .await
             .map_err(|e| match e {
                 OpenArchiveError::NotFound(p) => ServeError::ArchiveNotFound(p),
@@ -87,7 +87,7 @@ impl Archive {
         })
     }
 
-    pub fn reader(&self) -> &ArchiveReader {
+    pub fn reader(&self) -> &FileArchiveReader {
         &self.reader
     }
 

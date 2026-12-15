@@ -21,6 +21,7 @@
 //!   whole line (MapLibre's `line-center`): if the label does not fit
 //!   there it is dropped.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use osmic_core::Color;
@@ -149,6 +150,16 @@ pub struct LabelCandidate {
     pub layer_rank: u32,
     /// Secondary priority within a rank: lower sort keys are placed first.
     pub sort_key: f32,
+    /// Identity of the map feature this label describes, if known.
+    ///
+    /// A feature that is split across tiles produces one candidate per
+    /// piece. [`LabelPlacer::place`] keeps only the first placed candidate
+    /// per `(layer_rank, feature_id, text)`, so such a label appears once.
+    /// `None` (the default) is never deduplicated. Set it only for anchors
+    /// that are meant to appear once per feature; leave it unset for labels
+    /// that may legitimately repeat, such as [`LabelAnchor::Line`] labels
+    /// along a road.
+    pub feature_id: Option<u64>,
 }
 
 impl LabelCandidate {
@@ -160,6 +171,7 @@ impl LabelCandidate {
             style,
             layer_rank: 0,
             sort_key: 0.0,
+            feature_id: None,
         }
     }
 
@@ -174,6 +186,14 @@ impl LabelCandidate {
     #[must_use]
     pub fn with_sort_key(mut self, sort_key: f32) -> Self {
         self.sort_key = sort_key;
+        self
+    }
+
+    /// Set the feature identity used to deduplicate labels of a feature
+    /// split across tiles (see [`LabelCandidate::feature_id`]).
+    #[must_use]
+    pub fn with_feature_id(mut self, feature_id: u64) -> Self {
+        self.feature_id = Some(feature_id);
         self
     }
 }
@@ -224,6 +244,12 @@ impl LabelPlacer {
 
     /// Place as many `candidates` as fit, highest priority first. The
     /// result is in placement (priority) order.
+    ///
+    /// Candidates with a [`LabelCandidate::feature_id`] are deduplicated:
+    /// at most one label is placed per `(layer_rank, feature_id, text)`, the
+    /// first one that fits in priority order. A candidate that fails to
+    /// place does not use up its key, so a later piece of the same feature
+    /// may still be placed. Candidates without an id are never deduplicated.
     pub fn place(
         &mut self,
         engine: &mut TextEngine,
@@ -238,8 +264,15 @@ impl LabelPlacer {
                 .then(a.cmp(&b))
         });
         let mut placed = Vec::new();
+        let mut seen: HashSet<(u32, u64, &str)> = HashSet::new();
         for i in order {
             let cand = &candidates[i];
+            let key = cand
+                .feature_id
+                .map(|id| (cand.layer_rank, id, cand.text.as_str()));
+            if key.is_some_and(|k| seen.contains(&k)) {
+                continue;
+            }
             let shaped = engine.shape_with(&cand.text, cand.style.font_size, &cand.style.font);
             if shaped.is_empty() {
                 continue;
@@ -249,6 +282,9 @@ impl LabelPlacer {
                 LabelAnchor::Line(line) => self.place_line(cand, i, &shaped, line),
                 LabelAnchor::LineCenter(line) => self.place_line_center(cand, i, &shaped, line),
             };
+            if let (Some(k), Some(_)) = (key, &result) {
+                seen.insert(k);
+            }
             placed.extend(result);
         }
         placed
@@ -615,6 +651,7 @@ mod tests {
             },
             layer_rank: rank,
             sort_key: 0.0,
+            feature_id: None,
         }
     }
 
@@ -674,6 +711,40 @@ mod tests {
         a.sort_key = 1.0;
         let placed = LabelPlacer::new(viewport()).place(&mut engine, &[a, b]);
         assert_eq!(placed[0].candidate, 0);
+    }
+
+    #[test]
+    fn feature_id_keeps_one_label_per_feature_rank_and_text() {
+        let mut engine = test_engine();
+        let at = |x: f32| cand("Park", [x, 100.0], 0).with_feature_id(7);
+        // Same feature, rank and text, far apart: only the first is placed.
+        let placed = LabelPlacer::new(viewport()).place(&mut engine, &[at(50.0), at(300.0)]);
+        assert_eq!(
+            placed.iter().map(|p| p.candidate).collect::<Vec<_>>(),
+            vec![0]
+        );
+        // Different id, different text, different rank, or no id: all kept.
+        let others = [
+            at(50.0),
+            cand("Park", [150.0, 100.0], 0).with_feature_id(8),
+            cand("Lake", [250.0, 100.0], 0).with_feature_id(7),
+            cand("Park", [350.0, 100.0], 1).with_feature_id(7),
+            cand("Park", [50.0, 200.0], 0),
+            cand("Park", [250.0, 200.0], 0),
+        ];
+        let placed = LabelPlacer::new(viewport()).place(&mut engine, &others);
+        assert_eq!(placed.len(), others.len());
+        // The first in priority order wins, not the first in input order.
+        let mut late = at(50.0);
+        late.sort_key = 1.0;
+        let placed = LabelPlacer::new(viewport()).place(&mut engine, &[late, at(300.0)]);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].candidate, 1);
+        // A candidate that does not place does not use up the key.
+        let off = cand("Park", [-500.0, 100.0], 0).with_feature_id(7);
+        let placed = LabelPlacer::new(viewport()).place(&mut engine, &[off, at(300.0)]);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].candidate, 1);
     }
 
     #[test]
@@ -806,6 +877,7 @@ mod tests {
             },
             layer_rank: 0,
             sort_key: 0.0,
+            feature_id: None,
         }
     }
 
@@ -1061,6 +1133,7 @@ mod tests {
             },
             layer_rank: 0,
             sort_key: 0.0,
+            feature_id: None,
         };
         let small = cand("Hi", [7500.0, 7500.0], 1);
         let placed = placer.place(&mut engine, &[big, small]);

@@ -100,7 +100,12 @@ fn read_items(path: &Path) -> Vec<Item> {
 }
 
 fn options() -> UpdateOptions {
-    UpdateOptions::default().client(ClientOptions::default().allow_http(true).attempts(1))
+    UpdateOptions::default().client(
+        ClientOptions::default()
+            .allow_http(true)
+            .allow_local_hosts(true)
+            .attempts(1),
+    )
 }
 
 #[test]
@@ -194,6 +199,7 @@ fn oversized_diffs_are_rejected() {
     let opts = UpdateOptions::default().client(
         ClientOptions::default()
             .allow_http(true)
+            .allow_local_hosts(true)
             .attempts(1)
             .max_diff_bytes(1024),
     );
@@ -433,4 +439,55 @@ fn zero_limits_are_rejected() {
             "{name}: {err:?}"
         );
     }
+}
+
+#[test]
+fn local_hosts_in_the_header_are_refused_but_an_explicit_server_is_not() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = dir.path().join("data.osm.pbf");
+    for url in [
+        "https://localhost/replication/",
+        "https://127.0.0.1/replication/",
+        "https://10.1.2.3/replication/",
+        "https://169.254.169.254/latest/",
+        "https://[::1]/replication/",
+        "https://2130706433/replication/",
+    ] {
+        write_base(&pbf, url);
+        let before = std::fs::read(&pbf).expect("read");
+        let strict = UpdateOptions::default().client(ClientOptions::default().attempts(1));
+        let err = update_pbf(&pbf, &pbf, &strict).expect_err(url);
+        assert!(
+            matches!(err, ReplError::RestrictedHost { .. }),
+            "{url}: {err}"
+        );
+        assert_eq!(std::fs::read(&pbf).expect("read"), before, "{url}");
+    }
+
+    // The same PBF with an explicit server: the host is the user's choice,
+    // so the request is made (and fails here only because nothing listens).
+    write_base(&pbf, "https://127.0.0.1:9/replication/");
+    let explicit = UpdateOptions::default()
+        .server(Some("https://127.0.0.1:9/replication/".into()))
+        .client(ClientOptions::default().attempts(1));
+    let err = update_pbf(&pbf, &pbf, &explicit).expect_err("nothing listens");
+    assert!(matches!(err, ReplError::Http { .. }), "{err}");
+}
+
+#[test]
+fn remote_text_in_errors_is_bounded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = dir.path().join("data.osm.pbf");
+    let mut files = HashMap::new();
+    let junk = "9".repeat(5_000);
+    files.insert(
+        "/state.txt".to_string(),
+        format!("sequenceNumber={junk}\n").into_bytes(),
+    );
+    let base = serve(files);
+    write_base(&pbf, &base);
+    let err = update_pbf(&pbf, &pbf, &options()).expect_err("bad state");
+    let message = err.to_string();
+    assert!(message.contains("sequenceNumber"), "{message}");
+    assert!(message.len() < 200, "{} bytes: {message}", message.len());
 }
