@@ -690,3 +690,37 @@ async fn drain_timeout_bounds_shutdown() {
         .unwrap();
     assert!(!res.contains("late"));
 }
+
+#[tokio::test]
+async fn replacing_the_archive_by_rename_keeps_serving_the_old_one() {
+    let f = fixture().await;
+    let app = f.router();
+    let before = get(&app, "/tiles/1/0/0", &[("accept-encoding", "gzip")]).await;
+    assert_eq!(before.status(), StatusCode::OK);
+
+    // A different archive renamed over the served path.
+    let other = write_archive(TileType::Mvt, Compression::Gzip, false);
+    std::fs::write(&other, b"not an archive any more").unwrap();
+    std::fs::rename(&other, &f.path).unwrap();
+
+    let after = get(&app, "/tiles/1/0/0", &[("accept-encoding", "gzip")]).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert_eq!(gunzip(&body_bytes(after).await), payload(1, 0, 0));
+}
+
+#[tokio::test]
+async fn truncating_the_archive_in_place_is_an_error_not_a_crash() {
+    let f = fixture().await;
+    let app = f.router();
+    // With a memory map this would be SIGBUS; positioned reads just fail.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&f.path)
+        .unwrap()
+        .set_len(200)
+        .unwrap();
+    let res = get(&app, "/tiles/2/1/1", &[("accept-encoding", "gzip")]).await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let res = get(&app, "/healthz", &[]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}

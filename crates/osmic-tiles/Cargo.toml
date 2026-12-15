@@ -18,7 +18,7 @@ native = ["dep:rayon", "dep:pmtiles", "dep:tempfile", "dep:twox-hash", "osmic-os
 # Rust 1.98, above this crate's MSRV.
 mlt = ["dep:mlt-core"]
 # Validated PMTiles reading with a bounded directory cache (`reader`).
-reader = ["dep:pmtiles", "pmtiles/mmap-async-tokio", "pmtiles/moka"]
+reader = ["dep:pmtiles", "pmtiles/mmap-async-tokio", "pmtiles/file-async-tokio", "pmtiles/moka"]
 
 [dependencies]
 osmic-core = { workspace = true }

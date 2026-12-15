@@ -3090,6 +3090,7 @@ dependencies = [
  "integer-encoding",
  "memmap2 0.9.12",
  "moka",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "tokio",
  "twox-hash",
