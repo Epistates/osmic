@@ -126,8 +126,11 @@ impl Camera {
             }
         };
         let zoom = fit(w, x1 - x0).min(fit(h, y1 - y0));
-        let c = bbox.center();
-        Self::new(c.lon, c.lat, zoom, width, height)
+        // Centre in Mercator space: the geographic latitude midpoint is
+        // off-centre on screen, and clips the poleward edge of tall boxes.
+        let mut cam = Self::new(0.0, 0.0, zoom, width, height);
+        cam.set_center_unit([(x0 + x1) / 2.0, (y0 + y1) / 2.0]);
+        cam
     }
 
     /// The zoom (MapLibre convention).
@@ -557,6 +560,17 @@ mod tests {
         assert!(!c.visible_tiles(2, 0.0).is_empty());
         let deeper = c.visible_tiles(6, 0.0);
         assert!(!deeper.is_empty() && deeper.len() <= MAX_VISIBLE_TILES);
+    }
+
+    #[test]
+    fn fit_bbox_centres_tall_high_latitude_boxes() {
+        let bb = BBox::new(10.0, 58.0, 20.0, 71.0);
+        let c = Camera::fit_bbox(&bb, 800.0, 800.0, 0.0);
+        let north = c.lonlat_to_screen(15.0, 71.0)[1];
+        let south = c.lonlat_to_screen(15.0, 58.0)[1];
+        // Equal margins above and below (the box fills the height).
+        assert!((north - (800.0 - south)).abs() < 1e-6, "{north} {south}");
+        assert!(north >= -1e-6 && south <= 800.0 + 1e-6);
     }
 
     #[test]
