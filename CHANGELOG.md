@@ -2,6 +2,59 @@
 
 All notable changes to this project are documented here.
 
+## Unreleased (0.3.0)
+
+API cleanup that needs a minor version. Each break below has a migration
+note.
+
+### Breaking
+
+- `osmic-tiles`: tile attributes are typed. `TileFeature.attributes`,
+  `TileFeature::new` and `Renderer::attributes` use
+  `Vec<(String, AttrValue)>`, and `RenderedFeature.attributes` is
+  `&[(String, AttrValue)]`. Strings convert with `.into()`; build numbers
+  and booleans with `AttrValue::Int(..)` and the like. `TileFeature` and
+  `TileLayer` are `PartialEq` only (no `Eq`), since values can be floats.
+- `osmic-app`: `App::set_runner` needs a `Send` runner. In return `App`
+  is `Send` and can be built on one thread and run on another.
+- `osmic-style`: `Style::from_json_lenient` and `from_value_lenient`
+  return `Vec<StyleWarning>`. Each warning carries the layer id, if any;
+  `warning.error` is the old value.
+- `osmic-style`: `StyleOptions` is `#[non_exhaustive]`; build it with
+  `StyleOptions::new`.
+- `osmic-repl`: `ReplicationState`, `Change`, `Member` and the
+  `Element::{Node, Way, Relation}` variants are `#[non_exhaustive]`. Build
+  them with `ReplicationState::new`/`with_timestamp`, `Change::new`,
+  `Member::new` and `Element::{node, way, relation, with_meta}`, and add
+  `..` to patterns.
+- `osmic-repl`: `ReplicationState.timestamp` is `Option<jiff::Timestamp>`,
+  checked when the state file is parsed, instead of a string.
+- `osmic-repl`: `changeset::SortKey` is private.
+  `ReplError::UnsupportedInput.reason` is `Cow<'static, str>`.
+- `osmic-osm`: `#[non_exhaustive]` on `PbfHeader`, `ElementMeta`,
+  `MemberWay`, `Feature`, `FeatureKind`, `WaterKind`, every `*Kind` enum,
+  `Layer`, `RunOutput`, `ProcessedData`, `NodeScan`, `RelationRecord`,
+  `RelationMember`, `AssemblyReport`, `Classified` and `FilterParseError`.
+  Build them with `ElementMeta::new`, `MemberWay::new` and `Feature::new`,
+  and give matches on the enums a wildcard arm.
+- `osmic-osm`: `Layer::ALL` is `&'static [Layer]` instead of
+  `[Layer; 19]`, so adding a layer is no longer a break.
+- `osmic-osm`: removed `WaterKind::Wetland`, `WaterKind::Coastline` and
+  `NaturalKind::Water`. The classifier never produced them: `natural=water`
+  is `WaterKind::Lake`, and wetland and coastline are `NaturalKind`.
+  `NaturalKind::from_tag_value("water")` is now `Other`.
+- `osmic-index`: `NodeIndex` is `#[non_exhaustive]`.
+
+### Changed
+
+- `mvt_decode::decode_layers` keeps attribute types instead of turning
+  every value into text.
+- MVT and MLT encoders write numeric and boolean attributes with their own
+  types (`sint_value`, `uint_value`, `float_value`, `double_value`,
+  `bool_value`; typed MLT columns). The generator still emits strings, so
+  its tiles are unchanged.
+- `LayerSet` holds up to 64 layers (was 32).
+
 ## 0.2.1 - 2026-12-15
 
 Fixes and hardening from the post-release audit. No public API was removed
