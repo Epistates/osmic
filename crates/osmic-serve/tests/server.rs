@@ -712,13 +712,15 @@ async fn replacing_the_archive_by_rename_keeps_serving_the_old_one() {
 async fn truncating_the_archive_in_place_is_an_error_not_a_crash() {
     let f = fixture().await;
     let app = f.router();
+    let open_for_write = std::fs::OpenOptions::new().write(true).open(&f.path);
+    // On Windows the reader opens the archive without write sharing, so it
+    // cannot be truncated while served at all.
+    if cfg!(windows) {
+        assert!(open_for_write.is_err(), "the served archive must be locked");
+        return;
+    }
     // With a memory map this would be SIGBUS; positioned reads just fail.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&f.path)
-        .unwrap()
-        .set_len(200)
-        .unwrap();
+    open_for_write.unwrap().set_len(200).unwrap();
     let res = get(&app, "/tiles/2/1/1", &[("accept-encoding", "gzip")]).await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let res = get(&app, "/healthz", &[]).await;
