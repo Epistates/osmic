@@ -260,6 +260,9 @@ struct Pass1Block {
     ways: u64,
     relation_count: u64,
     invalid_nodes: u64,
+    /// Ids this block wrote to a dense store whose slot already held a
+    /// different location (a duplicate id, possibly from another block).
+    conflicts: Vec<i64>,
 }
 
 #[derive(Default)]
@@ -518,7 +521,9 @@ pub fn scan_nodes(
         duration: Duration::ZERO,
     };
     let mut runs = Vec::new();
+    let mut conflicts: FxHashSet<i64> = FxHashSet::default();
     for (_, b) in blocks {
+        conflicts.extend(b.conflicts);
         scan.node_count += b.nodes;
         scan.way_count += b.ways;
         scan.relation_count += b.relation_count;
@@ -529,6 +534,9 @@ pub fn scan_nodes(
     scan.index = if locations_on_ways {
         None
     } else if let Some(d) = dense {
+        if !conflicts.is_empty() {
+            resolve_duplicates(path, &d, &conflicts)?;
+        }
         d.flush()?;
         scan.node_index_bytes = (d.capacity() * 8) as u64;
         Some(NodeIndex::Dense(d))
@@ -550,6 +558,46 @@ pub fn scan_nodes(
     Ok(scan)
 }
 
+/// Make a dense store agree with the sparse one on duplicate node ids: the
+/// last occurrence in file order wins.
+///
+/// Pass 1 writes blocks in parallel, so for an id present in several blocks
+/// the surviving slot value depends on thread timing. It flags such ids
+/// (`conflicts`) at the cost of one atomic swap per node; this re-reads the
+/// file, collects every occurrence of just those ids and rewrites the slots
+/// in file order. Files without conflicting duplicates (every sorted
+/// planet or extract) never pay for the second read.
+fn resolve_duplicates(
+    path: &Path,
+    dense: &DenseNodeStore,
+    conflicts: &FxHashSet<i64>,
+) -> Result<(), OsmError> {
+    warn!(
+        ids = conflicts.len(),
+        "Duplicate node ids with different locations; resolving in file order (last wins)"
+    );
+    let blocks = par_blocks(path, |block| {
+        let mut found: Vec<(i64, FixedCoord)> = Vec::new();
+        let mut keep = |id: i64, c: Option<FixedCoord>| {
+            if let Some(c) = c.filter(|_| conflicts.contains(&id)) {
+                found.push((id, c));
+            }
+        };
+        for element in block.elements() {
+            match element {
+                Element::DenseNode(n) => keep(n.id(), location(n.nano_lon(), n.nano_lat())),
+                Element::Node(n) => keep(n.id(), location(n.nano_lon(), n.nano_lat())),
+                Element::Way(_) | Element::Relation(_) => {}
+            }
+        }
+        Ok(found)
+    })?;
+    for (id, c) in blocks.into_iter().flat_map(|(_, found)| found) {
+        dense.set(id, c)?;
+    }
+    Ok(())
+}
+
 fn scan_block(
     block: &PrimitiveBlock,
     select: &RelationSelector<'_>,
@@ -563,6 +611,7 @@ fn scan_block(
         ways: 0,
         relation_count: 0,
         invalid_nodes: 0,
+        conflicts: Vec::new(),
     };
     let mut run = NodeRun::default();
     let mut store =
@@ -573,7 +622,10 @@ fn scan_block(
                 return Ok(());
             };
             if let Some(d) = dense {
-                d.set(id, c)?;
+                // A swap, not a store: it reports a racing duplicate id.
+                if d.replace(id, c)?.is_some_and(|old| old != c) {
+                    out.conflicts.push(id);
+                }
             } else if collect_sparse {
                 run.push(id, c);
             }
