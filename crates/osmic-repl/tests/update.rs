@@ -408,9 +408,7 @@ fn a_start_sequence_ahead_of_the_server_is_an_error() {
     let pbf = dir.path().join("data.osm.pbf");
     let out = dir.path().join("out.osm.pbf");
     write_base(&pbf, &base);
-    let err = update_pbf(&pbf, &out, &options().start_sequence(Some(500)))
-        .err()
-        .expect("must fail");
+    let err = update_pbf(&pbf, &out, &options().start_sequence(Some(500))).expect_err("must fail");
     assert!(matches!(err, ReplError::State(_)), "{err:?}");
     assert!(err.to_string().contains("500"), "{err}");
     assert!(!out.exists(), "nothing is written");
@@ -429,7 +427,7 @@ fn zero_limits_are_rejected() {
             UpdateOptions::default().client(ClientOptions::default().max_diff_bytes(0)),
         ),
     ] {
-        let err = update_pbf(&pbf, &pbf, &opts).err().expect("must fail");
+        let err = update_pbf(&pbf, &pbf, &opts).expect_err("must fail");
         assert!(
             matches!(err, ReplError::InvalidOption(_)) && err.to_string().contains(name),
             "{name}: {err:?}"

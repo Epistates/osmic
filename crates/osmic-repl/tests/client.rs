@@ -50,7 +50,7 @@ fn permanent_failures_are_not_retried() {
             "HTTP/1.1 302 Found\r\nLocation: /state.txt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
     });
-    client(&base).latest_state().err().expect("must fail");
+    client(&base).latest_state().expect_err("must fail");
     // One attempt: the initial request plus at most 5 redirects.
     assert!(
         count.load(Ordering::SeqCst) <= 6,
@@ -62,7 +62,7 @@ fn permanent_failures_are_not_retried() {
 #[test]
 fn dropped_connections_are_retried() {
     let (base, count) = serve(|_| {});
-    client(&base).latest_state().err().expect("must fail");
+    client(&base).latest_state().expect_err("must fail");
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
 
@@ -74,7 +74,7 @@ fn server_errors_are_retried() {
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
     });
-    client(&base).latest_state().err().expect("must fail");
+    client(&base).latest_state().expect_err("must fail");
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
 
@@ -88,7 +88,7 @@ fn urls_with_credentials_are_refused() {
     ] {
         let err = ReplicationClient::new(url, ClientOptions::default())
             .err()
-            .expect("must fail");
+            .unwrap_or_else(|| panic!("{url} accepted"));
         assert!(
             matches!(err, osmic_repl::ReplError::UrlCredentials),
             "{url}"
