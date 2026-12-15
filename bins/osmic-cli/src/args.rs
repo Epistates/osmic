@@ -68,7 +68,9 @@ pub fn parse_bbox(s: &str) -> Result<BBox, String> {
     Ok(bbox)
 }
 
-/// `sparse`, `dense[:MAX_ID]` or `file:PATH[:MAX_ID]`.
+/// `sparse`, `dense[:MAX_ID]` or `file:PATH[:MAX_ID]`. A path that ends in
+/// `:DIGITS` takes a trailing `:` (`file:PATH:`) so the digits are not read
+/// as the max id.
 pub fn parse_node_store(s: &str) -> Result<NodeStorage, String> {
     // 2^34 covers every OSM node id for years to come.
     const DEFAULT_MAX: i64 = 1 << 34;
@@ -89,10 +91,11 @@ pub fn parse_node_store(s: &str) -> Result<NodeStorage, String> {
             max_node_id: max(Some(m))?,
         }),
         Some(("file", rest)) => {
+            // A last `:DIGITS` is the max id, so a path that ends in one
+            // takes a final `:` (`file:/mnt/a:2024:`) to say it has none.
             let (path, m) = match rest.rsplit_once(':') {
-                Some((p, m)) if m.chars().all(|c| c.is_ascii_digit()) && !m.is_empty() => {
-                    (p, Some(m))
-                }
+                Some((p, "")) => (p, None),
+                Some((p, m)) if m.chars().all(|c| c.is_ascii_digit()) => (p, Some(m)),
                 _ => (rest, None),
             };
             if path.is_empty() {
@@ -162,6 +165,23 @@ mod tests {
             parse_node_store("file:C:/nodes.bin"),
             Ok(NodeStorage::DenseFile { .. })
         ));
+        // Digits in the last path component are part of the path.
+        assert_eq!(
+            parse_node_store("file:/mnt/2024"),
+            Ok(NodeStorage::DenseFile {
+                path: "/mnt/2024".into(),
+                max_node_id: 1 << 34
+            })
+        );
+        // A colon after the path ends it, whatever the path looks like.
+        assert_eq!(
+            parse_node_store("file:/mnt/a:2024:"),
+            Ok(NodeStorage::DenseFile {
+                path: "/mnt/a:2024".into(),
+                max_node_id: 1 << 34
+            })
+        );
+        assert!(parse_node_store("file::20").is_err(), "empty path");
         assert!(parse_node_store("dense:-1").is_err());
         assert!(parse_node_store("bogus").is_err());
     }

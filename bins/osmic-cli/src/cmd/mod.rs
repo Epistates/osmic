@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, bail};
+use osmic_osm::NodeStorage;
 
 /// Fail early (before hours of work) if `path` exists and `force` is off,
 /// or if its directory does not exist.
@@ -24,6 +25,32 @@ pub fn check_output(path: &Path, force: bool) -> anyhow::Result<()> {
         bail!("output directory {} does not exist", dir.display());
     }
     Ok(())
+}
+
+/// The `--node-store file:PATH` store is scratch space, recreated on every
+/// run. Refuse to wipe an existing `path` without `force`, and delete the
+/// store when the returned guard is dropped (or the process is
+/// interrupted). `None` for the in-memory stores.
+pub fn claim_node_store(
+    store: &NodeStorage,
+    force: bool,
+) -> anyhow::Result<Option<crate::cleanup::ScratchFile>> {
+    let NodeStorage::DenseFile { path, .. } = store else {
+        return Ok(None);
+    };
+    if std::fs::symlink_metadata(path).is_ok() && !force {
+        bail!(
+            "node store {} already exists; it is recreated on every run \
+             (pass --force to replace it)",
+            path.display()
+        );
+    }
+    let dir = osmic_core::fs::temp_dir_for(path)
+        .with_context(|| format!("resolving {}", path.display()))?;
+    if !dir.is_dir() {
+        bail!("node store directory {} does not exist", dir.display());
+    }
+    Ok(Some(crate::cleanup::scratch_file(path)))
 }
 
 /// Write a small file atomically (temp file + rename).

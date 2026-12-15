@@ -208,6 +208,66 @@ fn extract_accepts_a_bbox_with_negative_longitudes() {
 }
 
 #[test]
+fn a_file_node_store_is_scratch_space() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let store = dir.path().join("nodes.bin");
+    let spec = format!("file:{}:100", store.display());
+
+    // A file that is already there is not wiped without --force.
+    std::fs::write(&store, b"precious").expect("write");
+    osmic()
+        .arg("inspect")
+        .arg(&pbf)
+        .args(["--node-store", &spec])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(std::fs::read(&store).expect("read"), b"precious");
+
+    // With --force it is recreated, and removed once the run is over.
+    osmic()
+        .arg("inspect")
+        .arg(&pbf)
+        .args(["--node-store", &spec, "--force"])
+        .assert()
+        .success();
+    assert!(!store.exists(), "inspect leaves the node store behind");
+
+    // Also after extract, and after a failed run.
+    let out = dir.path().join("out.csv");
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&out)
+        .args(["--all-tags", "--node-store", &spec])
+        .assert()
+        .success();
+    assert!(!store.exists(), "extract leaves the node store behind");
+    let tiles = dir.path().join("t.pmtiles");
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&tiles)
+        .args(["--zoom", "12", "--node-store", &spec])
+        .assert()
+        .success();
+    assert!(
+        !store.exists(),
+        "generate-tiles leaves the node store behind"
+    );
+    // The node store is not touched when the output is refused.
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&tiles)
+        .args(["--node-store", &spec])
+        .assert()
+        .code(1);
+    assert!(!store.exists());
+}
+
+#[test]
 fn usage_and_runtime_errors_have_distinct_exit_codes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pbf = fixture(dir.path());

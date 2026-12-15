@@ -14,7 +14,7 @@ use osmic_osm::{
 use osmic_tiles::pmtiles::ArchiveInfo;
 use osmic_tiles::{AttributeMode, MvtEncoder, TileEncoder, TileGenerator, TileGeneratorConfig};
 
-use super::{check_output, fmt_bytes, fmt_count, write_file};
+use super::{check_output, claim_node_store, fmt_bytes, fmt_count, write_file};
 use crate::args::{ZoomRange, parse_filter, parse_node_store};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -83,7 +83,9 @@ pub struct TilesArgs {
     pub tmp_dir: Option<PathBuf>,
 
     /// Node location storage: sparse, dense[:MAX_ID] or file:PATH[:MAX_ID]
-    /// (a memory-mapped file instead of RAM, recreated on every run)
+    /// (a memory-mapped file instead of RAM, recreated on every run and
+    /// deleted afterwards). End a PATH that itself ends in :DIGITS with a
+    /// colon, e.g. file:/mnt/a:2024:
     #[arg(long, default_value = "sparse", value_parser = parse_node_store)]
     pub node_store: NodeStorage,
 
@@ -104,7 +106,7 @@ pub struct TilesArgs {
     #[arg(long, default_value = "osmic")]
     pub name: String,
 
-    /// Overwrite existing output files
+    /// Overwrite existing output files (and an existing --node-store file)
     #[arg(long)]
     pub force: bool,
 }
@@ -125,6 +127,12 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     if let Some(style) = &args.style {
         check_output(style, args.force)?;
     }
+    // The node store is only used for PBF input.
+    let _store = if is_geojson(&args.input) {
+        None
+    } else {
+        claim_node_store(&args.node_store, args.force)?
+    };
     let layers = match &args.layers {
         Some(l) => LayerSet::from_names(l)?,
         None => LayerSet::all(),
