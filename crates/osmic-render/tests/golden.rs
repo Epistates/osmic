@@ -177,14 +177,10 @@ fn primitives_at_device_pixel_ratio_2() {
 }
 
 fn feature(layer: &str, class: &str, name: Option<&str>, geometry: Geometry) -> DecodedFeature {
-    DecodedFeature {
-        layer: layer.into(),
-        id: None,
-        class: Some(class.into()),
-        name: name.map(str::to_string),
-        tags: vec![],
-        geometry,
-    }
+    let mut feature = DecodedFeature::new(layer, geometry);
+    feature.class = Some(class.into());
+    feature.name = name.map(str::to_string);
+    feature
 }
 
 /// Style → scene → raster, end to end: land use, water with an island,

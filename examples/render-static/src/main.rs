@@ -250,20 +250,14 @@ mod tests {
         use osmic_tiles::mvt::encode_tile;
         use osmic_tiles::pmtiles::{ArchiveOptions, PmTilesArchive};
 
-        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| TileFeature {
-            id: None,
-            geom_type,
-            parts,
-            attributes: attrs
+        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| {
+            let attributes = attrs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+                .collect();
+            TileFeature::new(None, geom_type, parts, attributes)
         };
-        let layer = |name: &str, features| TileLayer {
-            name: name.into(),
-            extent: 4096,
-            features,
-        };
+        let layer = |name: &str, features| TileLayer::new(name, 4096, features);
         let tile = encode_tile(&[
             layer(
                 "landuse",

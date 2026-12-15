@@ -40,6 +40,7 @@ impl GeomType {
 ///   polygon; negative rings are holes of the preceding exterior — the MVT
 ///   2.1 convention.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TileFeature {
     /// Feature id, if any.
     pub id: Option<u64>,
@@ -53,6 +54,7 @@ pub struct TileFeature {
 
 /// One layer of a tile.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TileLayer {
     /// Layer name (its id in styles).
     pub name: String,
@@ -60,6 +62,34 @@ pub struct TileLayer {
     pub extent: u32,
     /// The layer's features, in drawing order.
     pub features: Vec<TileFeature>,
+}
+
+impl TileFeature {
+    /// A feature with the given id, geometry and attributes.
+    pub fn new(
+        id: Option<u64>,
+        geom_type: GeomType,
+        parts: Vec<Vec<[i32; 2]>>,
+        attributes: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            id,
+            geom_type,
+            parts,
+            attributes,
+        }
+    }
+}
+
+impl TileLayer {
+    /// A layer named `name` with `extent` units per tile side.
+    pub fn new(name: impl Into<String>, extent: u32, features: Vec<TileFeature>) -> Self {
+        Self {
+            name: name.into(),
+            extent,
+            features,
+        }
+    }
 }
 
 /// Twice the signed area of an open ring in tile coordinates (surveyor's

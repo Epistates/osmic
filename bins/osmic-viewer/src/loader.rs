@@ -612,15 +612,13 @@ mod tests {
         let coord = TileCoord::new(2618, 6332, Zoom::clamped(15));
         let bb = coord.bbox();
         let at = |fx: f64, fy: f64| (bb.min_lon + bb.width() * fx, bb.min_lat + bb.height() * fy);
-        let feature =
-            |layer: &str, class: &str, name: Option<&str>, geometry: Geometry| DecodedFeature {
-                layer: layer.into(),
-                id: None,
-                class: Some(class.into()),
-                name: name.map(str::to_string),
-                tags: vec![("phone".into(), "123".into())],
-                geometry,
-            };
+        let feature = |layer: &str, class: &str, name: Option<&str>, geometry: Geometry| {
+            let mut feature = DecodedFeature::new(layer, geometry);
+            feature.class = Some(class.into());
+            feature.name = name.map(str::to_string);
+            feature.tags = vec![("phone".into(), "123".into())];
+            feature
+        };
         let features = vec![
             feature(
                 "landuse",
@@ -687,24 +685,15 @@ mod tests {
             bb.min_lon + bb.width() * 0.5,
             bb.min_lat + bb.height() * 0.5,
         );
-        let features = vec![
-            DecodedFeature {
-                layer: "shop".into(),
-                id: None,
-                class: Some("bakery".into()),
-                name: Some("Bread".into()),
-                tags: vec![],
-                geometry: Geometry::Point(Point::new(lon, lat)),
-            },
-            DecodedFeature {
-                layer: "highway".into(),
-                id: None,
-                class: Some("primary".into()),
-                name: None,
-                tags: vec![],
-                geometry: Geometry::Line(LineString::from(vec![(lon, lat), (lon + 0.01, lat)])),
-            },
-        ];
+        let mut shop = DecodedFeature::new("shop", Geometry::Point(Point::new(lon, lat)));
+        shop.class = Some("bakery".into());
+        shop.name = Some("Bread".into());
+        let mut road = DecodedFeature::new(
+            "highway",
+            Geometry::Line(LineString::from(vec![(lon, lat), (lon + 0.01, lat)])),
+        );
+        road.class = Some("primary".into());
+        let features = vec![shop, road];
         let at_tile_zoom = TileData::build(coord, &features, &style(), 0);
         let overzoomed = TileData::build(coord, &features, &style(), 17);
         assert_eq!((at_tile_zoom.style_zoom, overzoomed.style_zoom), (8, 17));
@@ -740,20 +729,14 @@ mod tests {
         use osmic_tiles::mvt::encode_tile;
         use osmic_tiles::pmtiles::{ArchiveOptions, PmTilesArchive};
 
-        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| TileFeature {
-            id: None,
-            geom_type,
-            parts,
-            attributes: attrs
+        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| {
+            let attributes = attrs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+                .collect();
+            TileFeature::new(None, geom_type, parts, attributes)
         };
-        let layer = |name: &str, features| TileLayer {
-            name: name.into(),
-            extent: 4096,
-            features,
-        };
+        let layer = |name: &str, features| TileLayer::new(name, 4096, features);
         let tile = encode_tile(&[
             layer(
                 "landuse",

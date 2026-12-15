@@ -651,14 +651,10 @@ mod tests {
     use super::*;
 
     fn feature(layer: &str, class: &str, name: Option<&str>, geometry: Geometry) -> DecodedFeature {
-        DecodedFeature {
-            layer: layer.into(),
-            id: None,
-            class: Some(class.into()),
-            name: name.map(str::to_string),
-            tags: vec![],
-            geometry,
-        }
+        let mut feature = DecodedFeature::new(layer, geometry);
+        feature.class = Some(class.into());
+        feature.name = name.map(str::to_string);
+        feature
     }
 
     fn tile_options(zoom: f64) -> (TileCoord, SceneOptions) {
