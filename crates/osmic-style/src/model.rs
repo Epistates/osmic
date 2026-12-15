@@ -663,6 +663,12 @@ impl Style {
                         .as_array()
                         .ok_or_else(|| StyleError::invalid(path, "expected an array"))?;
                 }
+                // Properties that cannot change what is drawn here: `sprite`
+                // only serves `icon-image` (itself unsupported, so a layer
+                // using it fails), `light` only extrusions and hillshade,
+                // `transition` animates changes, and `id` is a label. They
+                // are accepted and dropped (not written back by `to_value`).
+                "sprite" | "light" | "transition" | "id" => {}
                 other => return Err(StyleError::unsupported(other, "style property", other)),
             }
         }
@@ -1173,6 +1179,36 @@ mod tests {
         // Parsing then writing then parsing again is stable.
         let again = Style::from_json(&style.to_json()).unwrap();
         assert_eq!(again, style);
+    }
+
+    #[test]
+    fn style_keys_that_do_not_affect_drawing_are_ignored() {
+        let mut d = doc(json!([]));
+        d.as_object_mut().unwrap().extend(
+            json!({
+                "id": "x", "sprite": "https://x/sprite", "transition": {"duration": 300},
+                "light": {"anchor": "viewport"}, "metadata": {"a": 1},
+                "center": [1.0, 2.0], "zoom": 3, "bearing": 0, "pitch": 0,
+                "glyphs": "https://x/{fontstack}/{range}.pbf",
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert!(Style::from_value(&d).is_ok());
+        // Ones that change the look still fail loudly.
+        for (k, v) in [
+            ("bearing", json!(30)),
+            ("projection", json!({"type": "globe"})),
+            ("terrain", json!({})),
+        ] {
+            let mut d = doc(json!([]));
+            d.as_object_mut().unwrap().insert(k.into(), v);
+            assert!(
+                matches!(Style::from_value(&d), Err(StyleError::Unsupported { .. })),
+                "{k}"
+            );
+        }
     }
 
     #[test]
