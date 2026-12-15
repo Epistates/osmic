@@ -58,7 +58,7 @@ pub use default::{
     ATTRIBUTION, DEFAULT_GLYPHS_URL, DEFAULT_SOURCE_ID, StyleOptions, default_style,
     default_style_json, default_style_with,
 };
-pub use error::{EvalError, StyleError};
+pub use error::{EvalError, StyleError, StyleWarning};
 pub use expr::{CompareOp, Expr, Interpolation, MAX_EXPRESSION_DEPTH, MatchBranch};
 pub use model::{
     BackgroundLayer, CircleLayer, CircleStyle, FillLayer, FillStyle, Layer, LayerKind, LineLayer,

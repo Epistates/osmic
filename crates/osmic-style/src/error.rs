@@ -64,6 +64,44 @@ impl StyleError {
     }
 }
 
+/// Something a lenient load ([`crate::Style::from_json_lenient`]) left out
+/// of the style.
+///
+/// `error` is the [`StyleError::Unsupported`] that was skipped, with its
+/// JSON path; `layer` is the id of the layer it was found in, if any (it is
+/// `None` for top-level keys and sources). Displays as the error with the
+/// layer id appended when there is one.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct StyleWarning {
+    /// Id of the layer the construct belongs to, if it is inside a layer.
+    pub layer: Option<String>,
+    /// The skipped construct.
+    pub error: StyleError,
+}
+
+impl StyleWarning {
+    /// A warning for `error`, found in layer `layer` if any.
+    pub fn new(layer: Option<String>, error: StyleError) -> Self {
+        Self { layer, error }
+    }
+}
+
+impl fmt::Display for StyleWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.layer {
+            Some(layer) => write!(f, "{} (layer `{layer}`)", self.error),
+            None => self.error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StyleWarning {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// An expression failed at evaluation time.
 ///
 /// Renderers treat a failed filter as "feature not matched" and a failed

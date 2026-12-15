@@ -42,6 +42,7 @@ const HALO: &str = "#ffffff";
 
 /// Options for building the default style.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct StyleOptions {
     /// Where tiles come from: a `.pmtiles` path or URL, a `{z}/{x}/{y}`
     /// template, or a TileJSON URL.
