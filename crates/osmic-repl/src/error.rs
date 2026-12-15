@@ -52,6 +52,12 @@ pub enum ReplError {
         url: String,
     },
 
+    /// A replication URL contains credentials (`https://user:pass@host/`).
+    /// They would be written into the output PBF header, so they are
+    /// refused; the message does not repeat the URL.
+    #[error("replication URL must not contain credentials (user:password@)")]
+    UrlCredentials,
+
     /// The input PBF cannot be updated as it is: it is not sorted, or it
     /// stores node locations on ways.
     #[error("{} cannot be updated: {reason}", path.display())]
