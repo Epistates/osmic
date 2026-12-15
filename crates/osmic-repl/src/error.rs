@@ -79,7 +79,7 @@ pub enum ReplError {
         /// The input file.
         path: std::path::PathBuf,
         /// Why, and how to prepare the file.
-        reason: &'static str,
+        reason: std::borrow::Cow<'static, str>,
     },
 
     /// Reading or writing the PBF failed.

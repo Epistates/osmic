@@ -10,7 +10,7 @@ use crate::osc::{Change, Element};
 /// `OsmId` in the order osmium sorts PBF files: by type, then negative ids
 /// before positive ones, each by absolute value (`-1, -2, …, 1, 2, …`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SortKey(pub OsmId);
+pub(crate) struct SortKey(pub(crate) OsmId);
 
 impl SortKey {
     fn parts(self) -> (osmic_core::OsmType, bool, u64) {
@@ -71,7 +71,8 @@ impl ChangeSet {
         self.objects.is_empty()
     }
 
-    /// Final states in the order of a sorted PBF (see [`SortKey`]).
+    /// Final states in the order of a sorted PBF: by type, then negative ids
+    /// before positive ones, each by absolute value, as osmium sorts.
     pub fn iter(&self) -> impl Iterator<Item = (&OsmId, &Option<Element>)> {
         self.objects.iter().map(|(k, (_, e))| (&k.0, e))
     }

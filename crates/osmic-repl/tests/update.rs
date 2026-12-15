@@ -256,13 +256,7 @@ fn untouched_blocks_and_metadata_are_preserved() {
     );
     let mut w =
         PbfWriter::new(std::fs::File::create(&pbf).expect("create"), &opts).expect("header");
-    let meta = ElementMeta {
-        version: 4,
-        timestamp: 1_700_000_000,
-        changeset: 5,
-        uid: 6,
-        user: "mapper".into(),
-    };
+    let meta = ElementMeta::new(4, 1_700_000_000, 5, 6, "mapper");
     for id in 1..=3 {
         w.write_node_with_meta(
             id,
