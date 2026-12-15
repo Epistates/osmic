@@ -12,14 +12,14 @@ ignore = [
     # Unmaintained, no fix available upstream. Each is reviewed when its
     # parent crate releases.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser (unmaintained): font parsing via cosmic-text/fontdb; tracked with the cosmic-text upgrade" },
-    { id = "RUSTSEC-2025-0141", reason = "bincode (unmaintained): only with the optional `mlt` feature, via mlt-core -> probabilistic-collections" },
 ]
 # Transitive "unsound" notices (reported by `cargo audit`, not by cargo-deny
 # for indirect dependencies), reviewed and not reachable from osmic:
 # - RUSTSEC-2026-0186 memmap2 0.5 `*_range` methods: osmpbf's mmap reader,
 #   which osmic does not use.
-# - RUSTSEC-2026-0097 rand 0.7 `thread_rng` with a custom logger: only with
-#   the optional `mlt` feature, via probabilistic-collections.
+# - heapless 0.6-0.8 (RUSTSEC-2026-0574 to -0582): listed in Cargo.lock
+#   only through geo-types' optional rstar 0.8-0.12 features, which nothing
+#   enables, so they are never compiled.
 
 [licenses]
 version = 2
