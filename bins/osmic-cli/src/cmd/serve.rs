@@ -43,10 +43,14 @@ pub struct ServeArgs {
     #[arg(long, default_value_t = 4096)]
     pub max_connections: usize,
 
-    /// Seconds a client has to send request headers (also the idle
-    /// keep-alive limit)
+    /// Seconds a client has to send request headers
     #[arg(long, default_value_t = 10)]
     pub header_timeout: u64,
+
+    /// Seconds a connection may stay open with no request in flight before
+    /// the server closes it (HTTP/1 keep-alive and HTTP/2)
+    #[arg(long, default_value_t = 60)]
+    pub idle_timeout: u64,
 
     /// After SIGINT/SIGTERM, keep serving this many seconds with /readyz
     /// failing so load balancers stop routing here (use 5-10 behind
@@ -75,6 +79,7 @@ pub fn run(args: ServeArgs) -> anyhow::Result<()> {
         .max_concurrency(args.max_concurrency)
         .max_connections(args.max_connections)
         .header_read_timeout(Duration::from_secs(args.header_timeout))
+        .idle_timeout(Duration::from_secs(args.idle_timeout))
         .drain_delay(Duration::from_secs(args.drain_delay))
         .drain_timeout(Duration::from_secs(args.drain_timeout))
         .directory_cache(args.directory_cache);

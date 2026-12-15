@@ -161,11 +161,8 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     let config = generator_config(&args, temp_parent);
     // Reject a bad configuration (and an unsupported format) before the
     // input is read: GeoJSON is loaded whole before the generator exists.
-    TileGenerator::new(
-        config.clone(),
-        make_encoder(args.format)?,
-        Arc::new(TagStore::new()),
-    )?;
+    config.validate()?;
+    make_encoder(args.format)?;
 
     eprintln!("Input:   {}", args.input.display());
     eprintln!("Output:  {}", args.output.display());

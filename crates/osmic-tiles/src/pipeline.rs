@@ -68,7 +68,14 @@ impl Default for TileGeneratorConfig {
 }
 
 impl TileGeneratorConfig {
-    fn validate(&self) -> Result<(), TileError> {
+    /// Check the settings [`TileGenerator::new`] would reject, without
+    /// creating anything.
+    ///
+    /// # Errors
+    ///
+    /// [`TileError::Config`] for an invalid render configuration (see
+    /// [`RenderConfig::validate`]) or a zero tile size limit.
+    pub fn validate(&self) -> Result<(), TileError> {
         self.render.validate()?;
         if self.max_tile_bytes == 0 {
             return Err(TileError::Config("max tile bytes must be positive".into()));
