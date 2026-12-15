@@ -381,6 +381,9 @@ fn coordinate(a: &Attrs<'_>, name: &str, limit: f64) -> Result<f64, ReplError> {
 
 /// Metadata from an object's attributes, if it has any.
 fn meta(a: &Attrs<'_>, element: &str) -> Result<Option<ElementMeta>, ReplError> {
+    // `i32` is deliberate: OSM versions are int32 (the PBF `Info.version`
+    // field and libosmium's `object_version_type` are 32-bit signed), so a
+    // larger value is malformed input, not a legitimate version.
     let version: Option<i32> = a.optional(element, "version")?;
     let timestamp =
         match a.get("timestamp") {
