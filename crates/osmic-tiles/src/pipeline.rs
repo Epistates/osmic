@@ -497,17 +497,7 @@ impl TileGenerator {
         overwrite: bool,
     ) -> Result<TileSummary, TileError> {
         let stats = self.stats()?;
-        let bounds = if stats.bbox.is_valid() {
-            let m = osmic_core::mercator::MAX_LATITUDE;
-            BBox::new(
-                stats.bbox.min_lon.max(-180.0),
-                stats.bbox.min_lat.max(-m),
-                stats.bbox.max_lon.min(180.0),
-                stats.bbox.max_lat.min(m),
-            )
-        } else {
-            BBox::world()
-        };
+        let bounds = stats.bbox.clamped_to_world().unwrap_or_else(BBox::world);
         let render = &self.config.render;
         let options = ArchiveOptions {
             format: self.encoder.format(),
@@ -577,6 +567,41 @@ mod tests {
             .write_pmtiles(&path, &ArchiveInfo::default(), false)
             .expect("write");
         (path, summary)
+    }
+
+    #[test]
+    fn header_bounds_stay_ordered_for_data_beyond_the_latitude_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(TagStore::new());
+        let config = TileGeneratorConfig {
+            temp_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let g = TileGenerator::new(config, Box::new(MvtEncoder), Arc::clone(&store)).expect("new");
+        let polar = Feature {
+            id: OsmId::node(1),
+            kind: FeatureKind::Amenity(AmenityKind::Cafe),
+            geometry: Geometry::Point(Point::new(10.0, -90.0)),
+            tags: store.intern_tags([("amenity", "cafe")], &TagRetention::All),
+        };
+        g.add_parallel(&[polar]).expect("add");
+        let path = dir.path().join("polar.pmtiles");
+        g.write_pmtiles(&path, &ArchiveInfo::default(), false)
+            .expect("write");
+        let header = std::fs::read(&path).expect("read");
+        let e7 = |at: usize| {
+            f64::from(i32::from_le_bytes(
+                header[at..at + 4].try_into().expect("4"),
+            )) / 1e7
+        };
+        let (min_lat, max_lat, center_lat) = (e7(106), e7(114), e7(123));
+        let m = osmic_core::mercator::MAX_LATITUDE;
+        assert!(min_lat <= max_lat, "{min_lat} > {max_lat}");
+        assert!(min_lat >= -m - 1e-6 && max_lat <= m + 1e-6);
+        assert!(
+            center_lat >= min_lat && center_lat <= max_lat,
+            "{min_lat} {center_lat} {max_lat}"
+        );
     }
 
     #[test]

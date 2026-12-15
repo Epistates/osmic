@@ -199,7 +199,12 @@ impl PmTilesArchive {
             TileCompression::Gzip => Compression::Gzip,
             TileCompression::None => Compression::None,
         };
-        let b = options.bounds;
+        // A header with inverted or non-finite bounds (and a garbage centre)
+        // is worse than world bounds.
+        let b = options
+            .bounds
+            .clamped_to_world()
+            .unwrap_or_else(BBox::world);
         let center = b.center();
         let writer = PmTilesWriter::new(tile_type)
             .precompressed(tile_compression)
