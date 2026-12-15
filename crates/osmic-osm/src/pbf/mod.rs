@@ -25,6 +25,7 @@ const SUPPORTED_REQUIRED_FEATURES: &[&str] = &["OsmSchema-V0.6", "DenseNodes"];
 
 /// Contents of a PBF file's `OSMHeader` block.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct PbfHeader {
     /// Features a reader must support (e.g. `OsmSchema-V0.6`, `DenseNodes`).
     pub required_features: Vec<String>,

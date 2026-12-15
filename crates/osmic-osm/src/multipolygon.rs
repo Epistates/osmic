@@ -61,6 +61,7 @@ impl Role {
 
 /// A member way with resolved coordinates.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct MemberWay<'a> {
     /// OSM way id.
     pub id: i64,
@@ -68,6 +69,13 @@ pub struct MemberWay<'a> {
     pub role: Role,
     /// The way's node locations, in way order.
     pub coords: &'a [FixedCoord],
+}
+
+impl<'a> MemberWay<'a> {
+    /// A member way with the given id, role and node locations.
+    pub fn new(id: i64, role: Role, coords: &'a [FixedCoord]) -> Self {
+        Self { id, role, coords }
+    }
 }
 
 /// Why a relation produced no area.
@@ -101,6 +109,7 @@ pub enum AssemblyError {
 
 /// Diagnostics from a successful assembly.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AssemblyReport {
     /// Rings at even nesting depth (one output polygon each).
     pub outer_rings: usize,

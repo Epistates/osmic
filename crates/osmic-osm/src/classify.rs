@@ -12,6 +12,7 @@ use crate::layers::{Layer, LayerSet};
 
 /// One layer an element was classified into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Classified<'a> {
     /// The feature kind, which determines the layer.
     pub kind: FeatureKind,

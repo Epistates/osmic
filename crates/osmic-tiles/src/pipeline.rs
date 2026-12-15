@@ -515,19 +515,19 @@ mod tests {
         let mut out = Vec::new();
         for i in 0..500 {
             let lon = -122.5 + f64::from(i) * 0.001;
-            out.push(Feature {
-                id: OsmId::node(i64::from(i)),
-                kind: FeatureKind::Amenity(AmenityKind::Cafe),
-                geometry: Geometry::Point(Point::new(lon, 37.77)),
-                tags: store.intern_tags([("amenity", "cafe"), ("name", "c")], &TagRetention::All),
-            });
+            out.push(Feature::new(
+                OsmId::node(i64::from(i)),
+                FeatureKind::Amenity(AmenityKind::Cafe),
+                Geometry::Point(Point::new(lon, 37.77)),
+                store.intern_tags([("amenity", "cafe"), ("name", "c")], &TagRetention::All),
+            ));
         }
-        out.push(Feature {
-            id: OsmId::way(1),
-            kind: FeatureKind::Highway(HighwayKind::Motorway),
-            geometry: Geometry::Line(LineString::from(vec![(-123.0, 37.0), (-121.0, 38.5)])),
-            tags: store.intern_tags([("highway", "motorway")], &TagRetention::All),
-        });
+        out.push(Feature::new(
+            OsmId::way(1),
+            FeatureKind::Highway(HighwayKind::Motorway),
+            Geometry::Line(LineString::from(vec![(-123.0, 37.0), (-121.0, 38.5)])),
+            store.intern_tags([("highway", "motorway")], &TagRetention::All),
+        ));
         out
     }
 
@@ -555,12 +555,12 @@ mod tests {
             ..Default::default()
         };
         let g = TileGenerator::new(config, Box::new(MvtEncoder), Arc::clone(&store)).expect("new");
-        let polar = Feature {
-            id: OsmId::node(1),
-            kind: FeatureKind::Amenity(AmenityKind::Cafe),
-            geometry: Geometry::Point(Point::new(10.0, -90.0)),
-            tags: store.intern_tags([("amenity", "cafe")], &TagRetention::All),
-        };
+        let polar = Feature::new(
+            OsmId::node(1),
+            FeatureKind::Amenity(AmenityKind::Cafe),
+            Geometry::Point(Point::new(10.0, -90.0)),
+            store.intern_tags([("amenity", "cafe")], &TagRetention::All),
+        );
         g.add_parallel(&[polar]).expect("add");
         let path = dir.path().join("polar.pmtiles");
         g.write_pmtiles(&path, &ArchiveInfo::default(), false)
@@ -652,12 +652,12 @@ mod tests {
             if i % 5 == 0 {
                 t.push(("fixme", "check"));
             }
-            out.push(Feature {
-                id: OsmId::way(i),
-                kind: FeatureKind::Building(BuildingKind::Yes),
-                geometry: Geometry::Polygon(Polygon::new(square(x, y, d), interiors)),
-                tags: tags(&t),
-            });
+            out.push(Feature::new(
+                OsmId::way(i),
+                FeatureKind::Building(BuildingKind::Yes),
+                Geometry::Polygon(Polygon::new(square(x, y, d), interiors)),
+                tags(&t),
+            ));
         }
         let kinds = [
             (HighwayKind::Motorway, "motorway"),
@@ -676,17 +676,17 @@ mod tests {
             }
             let name = format!("Street {}", i % 37);
             let reference = format!("R{}", i % 11);
-            out.push(Feature {
-                id: OsmId::way(10_000 + i),
-                kind: FeatureKind::Highway(kind),
-                geometry: Geometry::Line(LineString::from(pts)),
-                tags: tags(&[
+            out.push(Feature::new(
+                OsmId::way(10_000 + i),
+                FeatureKind::Highway(kind),
+                Geometry::Line(LineString::from(pts)),
+                tags(&[
                     ("highway", value),
                     ("name", &name),
                     ("ref", &reference),
                     ("surface", "asphalt"),
                 ]),
-            });
+            ));
         }
         for i in 0..500i64 {
             let (x, y) = (-122.5 + rand() * 0.15, 37.72 + rand() * 0.1);
@@ -710,57 +710,57 @@ mod tests {
                     ],
                 )
             };
-            out.push(Feature {
-                id: OsmId::node(i),
+            out.push(Feature::new(
+                OsmId::node(i),
                 kind,
-                geometry: Geometry::Point(Point::new(x, y)),
-                tags: tags(&t),
-            });
+                Geometry::Point(Point::new(x, y)),
+                tags(&t),
+            ));
         }
-        out.push(Feature {
-            id: OsmId::relation(1),
-            kind: FeatureKind::Landuse(LanduseKind::Forest),
-            geometry: Geometry::Polygon(Polygon::new(
+        out.push(Feature::new(
+            OsmId::relation(1),
+            FeatureKind::Landuse(LanduseKind::Forest),
+            Geometry::Polygon(Polygon::new(
                 square(-122.55, 37.65, 0.3),
                 vec![hole(-122.5, 37.7, 0.1)],
             )),
-            tags: tags(&[("landuse", "forest"), ("name", "Big Wood")]),
-        });
-        out.push(Feature {
-            id: OsmId::relation(2),
-            kind: FeatureKind::Water(WaterKind::Lake),
-            geometry: Geometry::MultiPolygon(MultiPolygon(vec![
+            tags(&[("landuse", "forest"), ("name", "Big Wood")]),
+        ));
+        out.push(Feature::new(
+            OsmId::relation(2),
+            FeatureKind::Water(WaterKind::Lake),
+            Geometry::MultiPolygon(MultiPolygon(vec![
                 Polygon::new(square(-122.45, 37.75, 0.05), vec![]),
                 Polygon::new(square(-122.35, 37.75, 0.02), vec![]),
             ])),
-            tags: tags(&[("natural", "water"), ("water", "lake")]),
-        });
-        out.push(Feature {
-            id: OsmId::relation(3),
-            kind: FeatureKind::Natural(NaturalKind::Wood),
-            geometry: Geometry::Polygon(Polygon::new(square(-123.0, 37.0, 2.0), vec![])),
-            tags: tags(&[("natural", "wood")]),
-        });
-        out.push(Feature {
-            id: OsmId::relation(4),
-            kind: FeatureKind::Boundary(BoundaryKind::Administrative),
-            geometry: Geometry::Polygon(Polygon::new(square(-124.0, 36.0, 4.0), vec![])),
-            tags: tags(&[
+            tags(&[("natural", "water"), ("water", "lake")]),
+        ));
+        out.push(Feature::new(
+            OsmId::relation(3),
+            FeatureKind::Natural(NaturalKind::Wood),
+            Geometry::Polygon(Polygon::new(square(-123.0, 37.0, 2.0), vec![])),
+            tags(&[("natural", "wood")]),
+        ));
+        out.push(Feature::new(
+            OsmId::relation(4),
+            FeatureKind::Boundary(BoundaryKind::Administrative),
+            Geometry::Polygon(Polygon::new(square(-124.0, 36.0, 4.0), vec![])),
+            tags(&[
                 ("boundary", "administrative"),
                 ("admin_level", "6"),
                 ("name", "County"),
             ]),
-        });
-        out.push(Feature {
-            id: OsmId::way(99_999),
-            kind: FeatureKind::Railway(RailwayKind::Rail),
-            geometry: Geometry::Line(LineString::from(vec![
+        ));
+        out.push(Feature::new(
+            OsmId::way(99_999),
+            FeatureKind::Railway(RailwayKind::Rail),
+            Geometry::Line(LineString::from(vec![
                 (-123.5, 36.5),
                 (-122.4, 37.8),
                 (-121.0, 38.9),
             ])),
-            tags: tags(&[("railway", "rail"), ("name", "Main Line")]),
-        });
+            tags(&[("railway", "rail"), ("name", "Main Line")]),
+        ));
         out
     }
 

@@ -127,6 +127,7 @@ impl PbfWriterOptions {
 
 /// Object metadata as stored in PBF `Info` / `DenseInfo`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ElementMeta {
     /// Object version, starting at 1.
     pub version: i32,
@@ -138,6 +139,25 @@ pub struct ElementMeta {
     pub uid: i32,
     /// Display name of that user.
     pub user: String,
+}
+
+impl ElementMeta {
+    /// Metadata for one version of an object.
+    pub fn new(
+        version: i32,
+        timestamp: i64,
+        changeset: i64,
+        uid: i32,
+        user: impl Into<String>,
+    ) -> Self {
+        Self {
+            version,
+            timestamp,
+            changeset,
+            uid,
+            user: user.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

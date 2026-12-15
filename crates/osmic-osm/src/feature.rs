@@ -16,6 +16,7 @@ macro_rules! tag_value_enum {
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[non_exhaustive]
         pub enum $name {
             $(
                 #[doc = concat!("`", $value, "`", $(" (also `", $alias, "`)",)* ".")]
@@ -108,6 +109,7 @@ tag_value_enum!(
 
 /// Water features from `waterway=*`, `water=*` and `natural=water`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WaterKind {
     /// `waterway=river` or `water=river`.
     River,
@@ -127,11 +129,6 @@ pub enum WaterKind {
     Reservoir,
     /// `water=basin`.
     Basin,
-    /// Wetland; not produced by tag classification.
-    Wetland,
-    /// Coastline; not produced by tag classification, which files
-    /// `natural=coastline` under [`NaturalKind::Coastline`].
-    Coastline,
     /// Any value without a dedicated variant.
     Other,
 }
@@ -173,8 +170,6 @@ impl WaterKind {
             Self::Pond => "pond",
             Self::Reservoir => "reservoir",
             Self::Basin => "basin",
-            Self::Wetland => "wetland",
-            Self::Coastline => "coastline",
             Self::Other => "other",
         }
     }
@@ -201,9 +196,9 @@ tag_value_enum!(
 );
 
 tag_value_enum!(
-    /// `natural=*` values.
+    /// `natural=*` values other than `natural=water`, which is classified as
+    /// [`WaterKind::Lake`] (so `natural=water` reads as [`NaturalKind::Other`]).
     NaturalKind {
-        Water => "water",
         Wood => "wood",
         Scrub => "scrub",
         Grassland => "grassland",
@@ -454,6 +449,7 @@ tag_value_enum!(
 
 /// Top-level feature classification from OSM tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum FeatureKind {
     /// `highway=*`: roads and paths.
     Highway(HighwayKind),
@@ -569,7 +565,6 @@ impl FeatureKind {
             },
             Self::Building(_) => 13,
             Self::Water(w) => match w {
-                WaterKind::Coastline => 0,
                 WaterKind::Lake | WaterKind::Reservoir => 6,
                 WaterKind::River => 8,
                 WaterKind::Pond | WaterKind::Basin => 10,
@@ -579,7 +574,7 @@ impl FeatureKind {
             Self::Landuse(_) => 7,
             Self::Natural(n) => match n {
                 NaturalKind::Coastline => 0,
-                NaturalKind::Water | NaturalKind::Wood | NaturalKind::Glacier => 6,
+                NaturalKind::Wood | NaturalKind::Glacier => 6,
                 _ => 10,
             },
             Self::Railway(r) => match r {
@@ -633,6 +628,7 @@ impl FeatureKind {
 
 /// A classified OSM feature with geometry and tags.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Feature {
     /// The OSM element this feature came from.
     pub id: OsmId,
@@ -647,6 +643,16 @@ pub struct Feature {
 }
 
 impl Feature {
+    /// A feature of `kind` from element `id`, with its geometry and tags.
+    pub fn new(id: OsmId, kind: FeatureKind, geometry: Geometry, tags: Tags) -> Self {
+        Self {
+            id,
+            kind,
+            geometry,
+            tags,
+        }
+    }
+
     /// Bounding box of this feature's geometry.
     pub fn bbox(&self) -> osmic_core::BBox {
         self.geometry.bbox()

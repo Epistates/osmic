@@ -336,13 +336,7 @@ fn relation_location(
             .members
             .iter()
             .filter(|m| m.osm_type == OsmType::Way)
-            .filter_map(|m| {
-                Some(MemberWay {
-                    id: m.id,
-                    role: Role::parse(&m.role),
-                    coords: ways.get(&m.id)?,
-                })
-            })
+            .filter_map(|m| Some(MemberWay::new(m.id, Role::parse(&m.role), ways.get(&m.id)?)))
             .collect();
         if let Ok((geometry, _)) = assemble_area(&members)
             && let Some(c) = geometry_point(&geometry)
