@@ -65,6 +65,12 @@ pub enum NodeStorage {
     /// Dense memory-mapped file, for node locations that do not fit in
     /// RAM. Created (or truncated) on every run. The same id rules apply
     /// as for [`NodeStorage::DenseMemory`].
+    ///
+    /// The file is written through a memory mapping and may be sparse, so
+    /// a full disk crashes the process (`SIGBUS` on Unix) instead of
+    /// returning an error: keep free space for the whole file (8 bytes per
+    /// id up to `max_node_id`). On Windows the file is not sparse and is
+    /// allocated in full up front.
     DenseFile {
         /// The store file.
         path: PathBuf,

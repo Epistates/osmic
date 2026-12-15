@@ -13,9 +13,16 @@
 //!   use RAM.
 //! - [`DenseNodeStore::create`] / [`DenseNodeStore::open`]: a file with a
 //!   small header (magic, format version, capacity) followed by the slots,
-//!   comparable to osm2pgsql's flat-nodes file. The file is sparse on disk
-//!   until written, and exclusively locked (advisory) while a store has it
-//!   open.
+//!   comparable to osm2pgsql's flat-nodes file. On Unix filesystems with
+//!   sparse-file support the file is sparse on disk until written; on
+//!   Windows osmic does not mark it sparse, so NTFS allocates its full size
+//!   up front. It is exclusively locked (advisory) while a store has it open.
+//!
+//!   The slots are written through a memory mapping, so if the disk fills
+//!   while a sparse file is being populated the write faults (`SIGBUS` on
+//!   Unix) and the process is killed instead of returning an error. Ensure
+//!   free space for the whole file (about 8 bytes per id up to the largest
+//!   node id) before using it, or choose another node store.
 //!
 //! All slot access goes through `AtomicU64` with relaxed ordering, so
 //! concurrent writers (parallel PBF decoding, including duplicate ids in
@@ -55,14 +62,14 @@ pub struct DenseNodeStore {
 /// Take an exclusive advisory lock on `file`, held until it is closed.
 ///
 /// Some filesystems (FAT-family and some network mounts) cannot lock; the
-/// store then works without the guard.
-fn lock(file: &File, path: &Path) -> Result<(), NodeStoreError> {
+/// store then works without the guard, and this returns `Ok(false)`.
+fn lock(file: &File, path: &Path) -> Result<bool, NodeStoreError> {
     match file.try_lock() {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Err(NodeStoreError::Locked(path.to_path_buf())),
         Err(TryLockError::Error(e)) => {
             warn!(path = %path.display(), error = %e, "Cannot lock the node store; continuing unguarded");
-            Ok(())
+            Ok(false)
         }
     }
 }
@@ -112,7 +119,13 @@ impl DenseNodeStore {
     /// [`NodeStoreError::InvalidCapacity`] for a negative or oversized
     /// `max_node_id`; [`NodeStoreError::Locked`] if another store has the
     /// file open (it is left untouched); [`NodeStoreError::Io`] if the file
-    /// cannot be created, sized or mapped.
+    /// cannot be created, sized or mapped, or if the filesystem cannot lock
+    /// files and `path` already exists with content (it might be in use, so
+    /// it is not truncated; remove it first).
+    ///
+    /// The slots are written through a mapping: a full disk faults the
+    /// process (`SIGBUS`) rather than returning an error. See the module
+    /// docs.
     pub fn create(path: &Path, max_node_id: i64) -> Result<Self, NodeStoreError> {
         let (capacity, bytes) = slot_bytes(max_node_id)?;
         let total = bytes
@@ -134,7 +147,16 @@ impl DenseNodeStore {
             .write(true)
             .create(true)
             .open(path)?;
-        lock(&file, path)?;
+        if !lock(&file, path)? && file.metadata()?.len() > 0 {
+            return Err(NodeStoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} exists and this filesystem cannot lock files, so it may be in use; \
+                     remove it to create a new store",
+                    path.display()
+                ),
+            )));
+        }
         file.set_len(0)?;
         file.set_len(total as u64)?;
         // SAFETY: the file was just truncated by us, is locked, and stays
@@ -167,7 +189,7 @@ impl DenseNodeStore {
     /// by [`DenseNodeStore::create`] in this format version.
     pub fn open(path: &Path) -> Result<Self, NodeStoreError> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
-        lock(&file, path)?;
+        let _ = lock(&file, path)?;
         let len = usize::try_from(file.metadata()?.len())
             .map_err(|_| NodeStoreError::InvalidFile("file larger than address space".into()))?;
         if len < HEADER_LEN {
