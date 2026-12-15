@@ -16,8 +16,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use pmtiles::{CallerKey, Compression, PmTilesStreamWriter, PmTilesWriter, TileId, TileType};
-use twox_hash::XxHash3_128;
 use tracing::info;
+use twox_hash::XxHash3_128;
 
 use osmic_core::{BBox, TileCoord};
 

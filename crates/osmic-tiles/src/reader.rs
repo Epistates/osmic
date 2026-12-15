@@ -22,9 +22,7 @@ use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use pmtiles::{
-    AsyncPmTilesReader, Compression, FileBackend, MmapBackend, MokaCache, PmtError,
-};
+use pmtiles::{AsyncPmTilesReader, Compression, FileBackend, MmapBackend, MokaCache, PmtError};
 
 /// A PMTiles archive reader with a bounded leaf-directory cache.
 pub type ArchiveReader = AsyncPmTilesReader<MmapBackend, MokaCache>;

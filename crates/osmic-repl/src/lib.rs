@@ -28,8 +28,9 @@ use tracing::info;
 
 pub use apply::{ApplyStats, apply_to_pbf};
 pub use changeset::ChangeSet;
-pub use client::{ClientOptions, ReplicationClient};
+pub use client::{ClientOptions, ReplicationClient, check_public_host};
 pub use error::ReplError;
+use error::snippet;
 pub use osc::{
     Change, ChangeAction, Element, Member, OscLimits, parse_osc, parse_osc_auto_with, parse_osc_gz,
     parse_osc_gz_with, parse_osc_with,
@@ -179,6 +180,9 @@ fn same_stream(a: &str, b: &str) -> bool {
 /// - [`ReplError::InvalidOption`] for a zero `max_diffs`, `max_objects`,
 ///   [`ClientOptions::max_diff_bytes`] or request timeout.
 /// - [`ReplError::UnsupportedInput`] as for [`apply_to_pbf`].
+/// - [`ReplError::RestrictedHost`] if the URL comes from the input's
+///   header (not from `options.server`) and its host is local or private,
+///   unless [`ClientOptions::allow_local_hosts`] is set.
 /// - [`ReplError::InsecureUrl`], [`ReplError::Http`] or
 ///   [`ReplError::TooLarge`] from the [`ReplicationClient`].
 /// - [`ReplError::Osc`] for an invalid diff (the message names its
@@ -208,9 +212,11 @@ pub fn update_pbf(
         && !same_stream(header_url, &base_url)
     {
         return Err(ReplError::State(format!(
-            "{} was updated from {header_url}; sequence numbers differ between streams, \
-             so pass the starting sequence for {base_url}",
-            input.display()
+            "{} was updated from {}; sequence numbers differ between streams, \
+             so pass the starting sequence for {}",
+            input.display(),
+            snippet(header_url),
+            snippet(&base_url)
         )));
     }
     let sequence = options
@@ -231,11 +237,16 @@ pub fn update_pbf(
     };
 
     let client = ReplicationClient::new(&base_url, options.client.clone())?;
+    if options.server.is_none() && !options.client.allow_local_hosts {
+        // The URL came from the (untrusted) header.
+        check_public_host(&base_url)?;
+    }
     let latest = client.latest_state()?;
     if latest.sequence < sequence {
         return Err(ReplError::State(format!(
-            "the data is at sequence {sequence} but {base_url} has only published up to {}; \
+            "the data is at sequence {sequence} but {} has only published up to {}; \
              check the start sequence and that this is the right stream",
+            snippet(&base_url),
             latest.sequence
         )));
     }
