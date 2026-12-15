@@ -354,6 +354,124 @@ impl LabelPlacer {
         if !bounds.overlaps(&self.viewport) {
             return None;
         }
+        if !s.allow_overlap && self.index.collides(&padded) {
+            return None;
+        }
+        self.index.insert(padded);
+        let glyphs = (0..shaped.glyphs.len())
+            .map(|index| {
+                let c = shaped.glyph_center(index);
+                PlacedGlyph {
+                    index,
+                    center: [ox + c[0], oy + c[1]],
+                    angle: 0.0,
+                }
+            })
+            .collect();
+        Some(PlacedLabel {
+            candidate,
+            glyphs,
+            bounds,
+        })
+    }
+
+    fn place_line(
+        &mut self,
+        cand: &LabelCandidate,
+        candidate: usize,
+        shaped: &Arc<ShapedText>,
+        line: &[[f32; 2]],
+    ) -> Option<PlacedLabel> {
+        let line = finite_points(line);
+        // Each visible stretch is measured once; its reversed copy (for
+        // text that would read right to left) is built at most once.
+        let mut pieces: Vec<(Measured, Option<Measured>)> = clip_polyline(&line, &self.viewport)
+            .into_iter()
+            .map(|p| (Measured::new(p), None))
+            .collect();
+        // Prefer the longest visible stretch; the sort is stable so equal
+        // lengths keep input order.
+        pieces.sort_by(|a, b| b.0.total().total_cmp(&a.0.total()));
+
+        let s = &cand.style;
+        for (piece, reversed) in &mut pieces {
+            let length = piece.total();
+            if length < shaped.width {
+                continue;
+            }
+            for fraction in [0.5, 0.3, 0.7, 0.15, 0.85] {
+                let center =
+                    (length * fraction).clamp(shaped.width / 2.0, length - shaped.width / 2.0);
+                let Some(glyphs) =
+                    layout_on_line(piece, reversed, center, shaped, s.max_angle_degrees)
+                else {
+                    continue;
+                };
+                if let Some(label) = self.reserve_glyphs(cand, candidate, shaped, glyphs) {
+                    return Some(label);
+                }
+            }
+        }
+        None
+    }
+
+    /// MapLibre's `line-center`: the label follows the line, centred on
+    /// the middle of the whole line (not just its visible part). It is
+    /// dropped if it does not fit there.
+    fn place_line_center(
+        &mut self,
+        cand: &LabelCandidate,
+        candidate: usize,
+        shaped: &Arc<ShapedText>,
+        line: &[[f32; 2]],
+    ) -> Option<PlacedLabel> {
+        let line = Measured::new(finite_points(line));
+        let length = line.total();
+        if line.points.len() < 2 || length < shaped.width {
+            return None;
+        }
+        let glyphs = layout_on_line(
+            &line,
+            &mut None,
+            length / 2.0,
+            shaped,
+            cand.style.max_angle_degrees,
+        )?;
+        self.reserve_glyphs(cand, candidate, shaped, glyphs)
+    }
+
+    /// Accept a line label laid out as `glyphs` if it is in view and (unless
+    /// it may overlap) collides with nothing; reserve one rectangle per
+    /// glyph.
+    fn reserve_glyphs(
+        &mut self,
+        cand: &LabelCandidate,
+        candidate: usize,
+        shaped: &ShapedText,
+        glyphs: Vec<PlacedGlyph>,
+    ) -> Option<PlacedLabel> {
+        let s = &cand.style;
+        let rects: Vec<Rect> = glyphs
+            .iter()
+            .map(|g| glyph_rect(shaped, g).inflate(s.padding))
+            .collect();
+        let first = *rects.first()?;
+        let bounds = rects
+            .iter()
+            .skip(1)
+            .fold(first, |acc, r| acc.union(r))
+            .inflate(-s.padding);
+        if !bounds.overlaps(&self.viewport) {
+            return None;
+        }
+        // `TextEngine::rasterize` draws nothing for a box this large; do not
+        // reserve space for a label that can never be seen.
+        let pad = 2.0 * (effective_halo(s.halo_width, shaped.font_size).ceil() + 1.0);
+        if bounds.width() + pad > MAX_LABEL_SIDE as f32
+            || bounds.height() + pad > MAX_LABEL_SIDE as f32
+        {
+            return None;
+        }
         if !s.allow_overlap && self.index.collides_any(&rects) {
             return None;
         }
@@ -530,10 +648,19 @@ fn clip_segment(a: [f32; 2], b: [f32; 2], rect: &Rect) -> Option<([f32; 2], [f32
             }
         }
     }
-    Some((
-        [a[0] + dx * t0, a[1] + dy * t0],
-        [a[0] + dx * t1, a[1] + dy * t1],
-    ))
+    // Untouched ends are returned exactly: `a + (b - a) * 1` need not equal
+    // `b` in f32, and `clip_polyline` joins pieces on exact equality.
+    let start = if t0 == 0.0 {
+        a
+    } else {
+        [a[0] + dx * t0, a[1] + dy * t0]
+    };
+    let end = if t1 == 1.0 {
+        b
+    } else {
+        [a[0] + dx * t1, a[1] + dy * t1]
+    };
+    Some((start, end))
 }
 
 /// The parts of `line` inside `rect`, as separate polylines.
@@ -980,6 +1107,23 @@ mod tests {
             (20.0, 2.0, 4.0, [2.0, 4.0])
         );
         assert_eq!(s2.max_angle_degrees, style.max_angle_degrees);
+    }
+
+    #[test]
+    fn a_line_inside_the_viewport_clips_to_one_piece() {
+        // f32 rounding of `a + (b - a) * 1` must not split the line at its
+        // interior vertices.
+        let rect = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            10.0 + (seed >> 8) as f32 / (1u32 << 24) as f32 * 980.0
+        };
+        for _ in 0..200 {
+            let line: Vec<[f32; 2]> = (0..12).map(|_| [next(), next()]).collect();
+            let pieces = clip_polyline(&line, &rect);
+            assert_eq!(pieces, vec![line]);
+        }
     }
 
     #[test]
