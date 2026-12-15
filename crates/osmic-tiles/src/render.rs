@@ -128,6 +128,7 @@ impl Default for RenderConfig {
 /// Every piece of a feature borrows the same attribute list, so a caller can
 /// process the attributes once per feature instead of once per tile.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RenderedFeature<'a> {
     /// The tile this piece belongs to.
     pub tile: TileCoord,

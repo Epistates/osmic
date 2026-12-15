@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// A string that is not a valid CSS color.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColorParseError {
     /// The rejected input.
     pub input: String,

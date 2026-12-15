@@ -63,6 +63,7 @@ fn priority(secondary: u64) -> u64 {
 
 /// Outcome of assembling one tile.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AssembledTile {
     /// The tile.
     pub coord: TileCoord,

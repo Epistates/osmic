@@ -58,6 +58,7 @@ impl fmt::Display for Zoom {
 
 /// A zoom level above [`Zoom::MAX`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ZoomOutOfRange {
     /// The rejected level.
     pub zoom: u8,

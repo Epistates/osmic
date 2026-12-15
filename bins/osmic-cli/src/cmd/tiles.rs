@@ -241,10 +241,7 @@ fn finish(
     features: u64,
     start: Instant,
 ) -> anyhow::Result<()> {
-    let info = ArchiveInfo {
-        name: args.name.clone(),
-        ..ArchiveInfo::default()
-    };
+    let info = ArchiveInfo::new(args.name.clone());
     let summary = generator
         .write_pmtiles(&args.output, &info, args.force)
         .with_context(|| format!("writing {}", args.output.display()))?;
