@@ -34,10 +34,15 @@ pub enum ReplError {
     },
 
     /// The replication state is missing, invalid or inconsistent: no URL or
-    /// sequence to start from, a mismatched stream, or a server state file
-    /// for another sequence.
+    /// sequence to start from, a mismatched stream, a start sequence ahead
+    /// of the server's, or a server state file for another sequence.
     #[error("replication state: {0}")]
     State(String),
+
+    /// An option has a value that could only make the run do nothing, such
+    /// as a limit of zero. The message names the option.
+    #[error("invalid option: {0}")]
+    InvalidOption(String),
 
     /// A replication URL is not `https://` and plain HTTP was not allowed
     /// (see [`ClientOptions::allow_http`](crate::ClientOptions::allow_http)).
