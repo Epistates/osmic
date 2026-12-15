@@ -32,8 +32,9 @@ use crate::tags::{TagRetention, TagStore};
 struct GjFeature {
     #[serde(default)]
     id: Option<serde_json::Value>,
+    /// Kept raw so a malformed geometry invalidates only its own feature.
     #[serde(default)]
-    geometry: Option<GjGeometry>,
+    geometry: Option<serde_json::Value>,
     #[serde(default)]
     properties: Option<serde_json::Map<String, serde_json::Value>>,
 }
@@ -164,6 +165,24 @@ impl Loader<'_> {
             .collect();
         let borrowed = || tags.iter().map(|(k, v)| (*k, v.as_str()));
 
+        let Some(geometry) = f
+            .geometry
+            .and_then(|v| serde_json::from_value::<GjGeometry>(v).ok())
+            .and_then(|g| g.to_geometry())
+        else {
+            self.invalid += 1;
+            return;
+        };
+
+        // A bare numeric id carries no element type, so take the one the
+        // geometry implies (points are nodes, lines and polygons ways,
+        // multipolygons relations) rather than letting every feature claim a
+        // node id that a real node could share.
+        let numeric_type = match &geometry {
+            Geometry::Point(_) | Geometry::MultiPoint(_) => OsmType::Node,
+            Geometry::MultiPolygon(_) => OsmType::Relation,
+            _ => OsmType::Way,
+        };
         let id =
             f.id.as_ref()
                 .and_then(|v| v.as_str())
@@ -174,17 +193,17 @@ impl Loader<'_> {
                         .and_then(|v| v.as_str())
                         .and_then(parse_osm_id)
                 })
-                .or_else(|| f.id.as_ref().and_then(|v| v.as_i64()).map(OsmId::node))
+                .or_else(|| {
+                    f.id.as_ref()
+                        .and_then(|v| v.as_i64())
+                        .map(|n| OsmId::new(numeric_type, n))
+                })
                 .unwrap_or_else(|| {
                     // Synthetic ids are negative so they never collide with OSM.
                     self.next_id += 1;
                     OsmId::node(-self.next_id)
                 });
 
-        let Some(geometry) = f.geometry.as_ref().and_then(GjGeometry::to_geometry) else {
-            self.invalid += 1;
-            return;
-        };
         let kv = KeyValues::scan(borrowed());
         let classes = classify(&kv, self.layers);
         if classes.is_empty() {
@@ -398,6 +417,34 @@ mod tests {
         ));
         assert!(load("[1,2,3]").is_err());
         assert!(load("{").is_err());
+    }
+
+    #[test]
+    fn malformed_geometry_counts_as_invalid_and_load_continues() {
+        let data = load(
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{"amenity":"cafe"},"geometry":{"type":"Point"}},
+                {"type":"Feature","properties":{"amenity":"cafe"},"geometry":{"type":"Blob","coordinates":[1,2]}},
+                {"type":"Feature","properties":{"amenity":"cafe"},"geometry":{"type":"Point","coordinates":[1,2]}}
+            ]}"#,
+        )
+        .expect("valid");
+        assert_eq!(data.features.len(), 1);
+    }
+
+    #[test]
+    fn numeric_id_takes_the_geometry_element_type() {
+        let data = load(
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","id":5,"properties":{"amenity":"cafe"},
+                 "geometry":{"type":"Point","coordinates":[1,2]}},
+                {"type":"Feature","id":6,"properties":{"building":"yes"},
+                 "geometry":{"type":"Polygon","coordinates":[[[0,0],[0,1],[1,1],[1,0],[0,0]]]}}
+            ]}"#,
+        )
+        .expect("valid");
+        assert!(data.features.iter().any(|f| f.id == OsmId::node(5)));
+        assert!(data.features.iter().any(|f| f.id == OsmId::way(6)));
     }
 
     #[test]

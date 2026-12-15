@@ -2,6 +2,7 @@
 //! [`Tags`], and the [`TagRetention`] policy deciding which tags are kept.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lasso::{Key, Spur, ThreadedRodeo};
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -248,7 +249,16 @@ pub struct TagStore {
     /// Keys interned at construction, by key index.
     preset_names: Vec<&'static str>,
     well_known: Vec<TagKey>,
+    /// Most keys [`TagStore::intern_tags`] lets the interner hold.
+    key_limit: usize,
+    /// Whether the limit has been reported yet.
+    limit_reported: AtomicBool,
 }
+
+/// Default bound on the keys [`TagStore::intern_tags`] interns (about 8
+/// million, well above the distinct keys of the whole planet), so a hostile
+/// input with endless distinct keys cannot grow the interner without bound.
+pub const DEFAULT_KEY_LIMIT: usize = 1 << 23;
 
 impl TagStore {
     /// A store with every [`WellKnownKey`] and [`CURATED_KEYS`] entry
@@ -277,10 +287,46 @@ impl TagStore {
             preset,
             preset_names,
             well_known,
+            key_limit: DEFAULT_KEY_LIMIT,
+            limit_reported: AtomicBool::new(false),
         }
     }
 
+    /// Like [`TagStore::new`], but [`TagStore::intern_tags`] stops adding
+    /// new keys once the interner holds `limit` keys (the preset keys
+    /// count). Tags with a not-yet-interned key are then dropped, and a
+    /// warning is logged once; tags with known keys are unaffected.
+    pub fn with_key_limit(limit: usize) -> Self {
+        Self {
+            key_limit: limit,
+            ..Self::new()
+        }
+    }
+
+    /// Intern `key` unless that would push the interner past the key limit.
+    fn try_intern_key(&self, key: &str) -> Option<TagKey> {
+        if let Some(&k) = self.preset.get(key) {
+            return Some(k);
+        }
+        if let Some(k) = self.rodeo.get(key) {
+            return Some(k);
+        }
+        if self.rodeo.len() >= self.key_limit {
+            if !self.limit_reported.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    limit = self.key_limit,
+                    "tag key limit reached; tags with new keys are dropped"
+                );
+            }
+            return None;
+        }
+        Some(self.rodeo.get_or_intern(key))
+    }
+
     /// Intern a tag key string, returning its compact ID.
+    ///
+    /// Unbounded: every distinct key is kept for the life of the store. The
+    /// pipelines use [`TagStore::intern_tags`], which enforces the key limit.
     pub fn intern_key(&self, key: &str) -> TagKey {
         match self.preset.get(key) {
             Some(&k) => k,
@@ -466,6 +512,11 @@ impl TagRetention {
 
 impl TagStore {
     /// Keep the retained subset of `tags`, interning their keys.
+    ///
+    /// Once the store holds its key limit ([`DEFAULT_KEY_LIMIT`] unless set
+    /// by [`TagStore::with_key_limit`]) tags with a new key are dropped, so
+    /// hostile input cannot grow the interner without bound. Real data stays
+    /// far below the limit and is unaffected.
     pub fn intern_tags<'a>(
         &self,
         tags: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -473,8 +524,10 @@ impl TagStore {
     ) -> Tags {
         let mut out = Tags::new();
         for (k, v) in tags {
-            if retention.keeps(k) {
-                out.push(self.intern_key(k), v);
+            if retention.keeps(k)
+                && let Some(key) = self.try_intern_key(k)
+            {
+                out.push(key, v);
             }
         }
         out
@@ -545,6 +598,24 @@ mod tests {
         let a = store.intern_key("duplicate");
         let b = store.intern_key("duplicate");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn intern_tags_bounds_new_keys() {
+        let store = TagStore::with_key_limit(CURATED_KEYS.len() + 64);
+        let base = store.len();
+        let room = store.key_limit - base;
+        let names: Vec<String> = (0..room + 10).map(|i| format!("k{i}")).collect();
+        let raw: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "v")).collect();
+        let tags = store.intern_tags(raw.iter().copied(), &TagRetention::All);
+        assert_eq!(tags.len(), room);
+        assert_eq!(store.len(), store.key_limit);
+        // Known keys still intern; preset keys always do.
+        let again = store.intern_tags(
+            [("k0", "x"), ("highway", "y"), ("fresh", "z")],
+            &TagRetention::All,
+        );
+        assert_eq!(again.len(), 2);
     }
 
     #[test]
