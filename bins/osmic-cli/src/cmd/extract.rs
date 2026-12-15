@@ -47,7 +47,7 @@ pub struct ExtractArgs {
     pub require_name: bool,
 
     /// Keep only entities inside min_lon,min_lat,max_lon,max_lat
-    #[arg(long, short, value_parser = parse_bbox)]
+    #[arg(long, short, value_parser = parse_bbox, allow_hyphen_values = true)]
     pub bbox: Option<BBox>,
 
     /// Merge same-named entities closer than this many meters (0 disables)

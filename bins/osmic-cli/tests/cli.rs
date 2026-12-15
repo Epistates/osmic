@@ -193,6 +193,21 @@ fn extract_every_format_with_safe_csv() {
 }
 
 #[test]
+fn extract_accepts_a_bbox_with_negative_longitudes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let out = dir.path().join("bbox.csv");
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&out)
+        .args(["--tags", "amenity=*", "--bbox", "-122.5,37.7,-122.3,37.8"])
+        .assert()
+        .success();
+    assert!(out.is_file());
+}
+
+#[test]
 fn usage_and_runtime_errors_have_distinct_exit_codes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pbf = fixture(dir.path());
