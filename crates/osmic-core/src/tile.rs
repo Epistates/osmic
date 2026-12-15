@@ -94,7 +94,10 @@ impl From<Zoom> for u8 {
 ///
 /// XYZ scheme: `(0, 0)` is the north-west tile and y grows southward (not
 /// TMS). Displays as `z/x/y`.
+///
+/// Deserialisation rejects a tile outside the grid at its zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "RawTileCoord")]
 pub struct TileCoord {
     /// Column, `0..2^z`, from west to east.
     pub x: u32,
@@ -102,6 +105,29 @@ pub struct TileCoord {
     pub y: u32,
     /// Zoom level.
     pub z: Zoom,
+}
+
+/// The wire form of a [`TileCoord`], checked on the way in.
+#[derive(Deserialize)]
+struct RawTileCoord {
+    x: u32,
+    y: u32,
+    z: Zoom,
+}
+
+impl TryFrom<RawTileCoord> for TileCoord {
+    type Error = String;
+
+    fn try_from(raw: RawTileCoord) -> Result<Self, Self::Error> {
+        Self::try_new(raw.x, raw.y, raw.z.get()).ok_or_else(|| {
+            format!(
+                "tile {}/{}/{} is outside the grid",
+                raw.z.get(),
+                raw.x,
+                raw.y
+            )
+        })
+    }
 }
 
 impl TileCoord {
@@ -197,6 +223,14 @@ mod tests {
         let tile: TileCoord = serde_json::from_str(r#"{"x":1,"y":2,"z":3}"#).expect("valid");
         assert_eq!(tile, TileCoord::new(1, 2, z(3)));
         assert!(serde_json::from_str::<TileCoord>(r#"{"x":1,"y":2,"z":64}"#).is_err());
+        // Off the grid at z1 (2x2 tiles).
+        assert!(serde_json::from_str::<TileCoord>(r#"{"x":1000,"y":0,"z":1}"#).is_err());
+        assert!(serde_json::from_str::<TileCoord>(r#"{"x":0,"y":2,"z":1}"#).is_err());
+        let json = serde_json::to_string(&TileCoord::new(1, 1, z(1))).expect("serialise");
+        assert_eq!(
+            serde_json::from_str::<TileCoord>(&json).expect("round trip"),
+            TileCoord::new(1, 1, z(1))
+        );
     }
 
     // --- Zoom::num_tiles ---
