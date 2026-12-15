@@ -69,39 +69,9 @@ impl Default for TileGeneratorConfig {
 
 impl TileGeneratorConfig {
     fn validate(&self) -> Result<(), TileError> {
-        let r = &self.render;
-        let bad = |m: String| Err(TileError::Config(m));
-        if r.min_zoom > r.max_zoom {
-            return bad(format!(
-                "min zoom {} exceeds max zoom {}",
-                r.min_zoom, r.max_zoom
-            ));
-        }
-        if r.max_zoom > osmic_core::Zoom::MAX.get() {
-            return bad(format!(
-                "max zoom {} exceeds {}",
-                r.max_zoom,
-                osmic_core::Zoom::MAX.get()
-            ));
-        }
-        if r.extent == 0 || r.extent > 1 << 16 {
-            return bad(format!("extent {} must be in 1..=65536", r.extent));
-        }
-        for (name, v) in [
-            ("buffer", r.buffer_px),
-            ("simplify tolerance", r.simplify_px),
-            ("max-zoom simplify tolerance", r.simplify_px_max_zoom),
-            ("minimum feature size", r.min_size_px),
-        ] {
-            if !v.is_finite() || v < 0.0 {
-                return bad(format!("{name} must be a non-negative number, got {v}"));
-            }
-        }
-        if r.buffer_px > 128.0 {
-            return bad(format!("buffer {} px exceeds half a tile", r.buffer_px));
-        }
+        self.render.validate()?;
         if self.max_tile_bytes == 0 {
-            return bad("max tile bytes must be positive".into());
+            return Err(TileError::Config("max tile bytes must be positive".into()));
         }
         Ok(())
     }
@@ -369,7 +339,7 @@ impl TileGenerator {
     /// Render `features` into the sort buffer. Safe to call from many
     /// threads at once.
     pub fn add(&self, features: &[Feature]) -> Result<(), TileError> {
-        let renderer = Renderer::new(&self.config.render, &self.tag_store);
+        let renderer = Renderer::new(&self.config.render, &self.tag_store)?;
         let mut writer = self.sorter.writer();
         let mut local = RenderStats::default();
         let mut failure: Option<TileError> = None;
