@@ -20,7 +20,7 @@ tower = { workspace = true, features = ["limit", "load-shed", "util"] }
 tower-http = { workspace = true, features = ["compression-gzip", "cors", "timeout", "trace"] }
 tokio = { workspace = true }
 hyper-util = { workspace = true }
-pmtiles = { workspace = true, features = ["mmap-async-tokio"] }
+pmtiles = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
@@ -29,7 +29,7 @@ flate2 = { workspace = true }
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
 
 [dev-dependencies]
-pmtiles = { workspace = true, features = ["mmap-async-tokio", "write"] }
+pmtiles = { workspace = true, features = ["write"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1"
 tempfile = { workspace = true }

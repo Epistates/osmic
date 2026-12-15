@@ -5,7 +5,7 @@
 //! updated together. Servers publish the same information as `state.txt`
 //! (Java properties format).
 
-use crate::error::ReplError;
+use crate::error::{ReplError, snippet};
 
 /// Where a dataset stands in a replication stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,10 +78,9 @@ impl ReplicationState {
             };
             match k.trim() {
                 "sequenceNumber" => {
-                    sequence =
-                        Some(v.trim().parse::<u64>().map_err(|_| {
-                            ReplError::State(format!("invalid sequenceNumber {v:?}"))
-                        })?);
+                    sequence = Some(v.trim().parse::<u64>().map_err(|_| {
+                        ReplError::State(format!("invalid sequenceNumber {:?}", snippet(v.trim())))
+                    })?);
                 }
                 // Properties files escape ':' as '\:'. A timestamp that is
                 // not a valid instant is dropped rather than trusted.

@@ -613,7 +613,7 @@ fn update_applies_diffs_in_place() {
     let opts = PbfWriterOptions::new().sorted(true).replication(
         Some(1_791_460_800),
         Some(100),
-        Some(base),
+        Some(base.clone()),
     );
     let mut w =
         PbfWriter::new(std::fs::File::create(&pbf).expect("create"), &opts).expect("header");
@@ -638,7 +638,7 @@ fn update_applies_diffs_in_place() {
 
     osmic()
         .current_dir(dir.path())
-        .args(["update", input, "--allow-http"])
+        .args(["update", input, "--allow-http", "--server", &base])
         .assert()
         .success()
         .stdout(predicate::str::contains(
@@ -683,7 +683,7 @@ fn update_applies_diffs_in_place() {
     // Already current: nothing to do, the file is left alone.
     osmic()
         .current_dir(dir.path())
-        .args(["update", input, "--allow-http"])
+        .args(["update", input, "--allow-http", "--server", &base])
         .assert()
         .success()
         .stdout(predicate::str::contains("101 -> 101"));
