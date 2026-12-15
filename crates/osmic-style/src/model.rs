@@ -603,13 +603,56 @@ impl Style {
     }
 
     /// Parse a style from a JSON value.
+    ///
+    /// Strict: the first unsupported construct is an error. See
+    /// [`Style::from_value_lenient`] to load styles that use constructs
+    /// this crate does not implement.
     pub fn from_value(json: &Json) -> Result<Self, StyleError> {
+        Self::parse(json, &mut Sink(None))
+    }
+
+    /// Parse a style from JSON text, skipping what is not supported.
+    ///
+    /// Like [`Style::from_json`], but a construct this crate does not
+    /// implement ([`StyleError::Unsupported`]) is skipped at the smallest
+    /// safe unit and reported in the returned warnings instead of failing
+    /// the whole style:
+    ///
+    /// * an unknown top-level key, a non-zero `bearing` or `pitch`, an
+    ///   unknown layer key, an unknown source property: ignored;
+    /// * an unsupported layout or paint property, or a supported property
+    ///   whose value uses an unsupported expression operator or legacy
+    ///   function: that property is ignored (its default applies);
+    /// * an unsupported layer type, an unsupported construct in the
+    ///   `filter` (drawing the layer unfiltered would be wrong), or an
+    ///   unusable `text-field` (the layer would have no text): the whole
+    ///   layer is dropped, as is a layer on a dropped source;
+    /// * an unsupported source type or tile scheme: the source is dropped.
+    ///
+    /// Malformed input ([`StyleError::Invalid`], invalid JSON, a style
+    /// version other than 8, an unknown layer type) is still an error. The
+    /// parsed style round-trips through [`Style::to_value`] like a strict
+    /// one; the warnings are the only record of what was left out.
+    pub fn from_json_lenient(text: &str) -> Result<(Self, Vec<StyleError>), StyleError> {
+        let json: Json = serde_json::from_str(text).map_err(|e| StyleError::Json(e.to_string()))?;
+        Self::from_value_lenient(&json)
+    }
+
+    /// [`Style::from_json_lenient`] for a JSON value.
+    pub fn from_value_lenient(json: &Json) -> Result<(Self, Vec<StyleError>), StyleError> {
+        let mut warnings = Vec::new();
+        let style = Self::parse(json, &mut Sink(Some(&mut warnings)))?;
+        Ok((style, warnings))
+    }
+
+    fn parse(json: &Json, sink: &mut Sink<'_>) -> Result<Self, StyleError> {
         let obj = json
             .as_object()
             .ok_or_else(|| StyleError::invalid("style", "a style must be a JSON object"))?;
         let mut style = Style::new("");
         let mut layers_json: &[Json] = &[];
         let mut saw_version = false;
+        let mut dropped_sources: HashSet<&str> = HashSet::new();
         for (key, value) in obj {
             let path = key.as_str();
             match path {
@@ -654,21 +697,26 @@ impl Style {
                 }
                 "bearing" | "pitch" => {
                     if value.as_f64() != Some(0.0) {
-                        return Err(StyleError::unsupported(
+                        sink.tolerate(StyleError::unsupported(
                             path,
                             "style property",
                             format!("non-zero {path}"),
-                        ));
+                        ))?;
                     }
                 }
                 "sources" => {
                     let sources = value
                         .as_object()
                         .ok_or_else(|| StyleError::invalid(path, "expected an object"))?;
+                    let mut kept = JsonMap::new();
                     for (id, src) in sources {
-                        VectorSource::from_json(src, &format!("sources.{id}"))?;
+                        if let Some(src) = parse_source(src, &format!("sources.{id}"), sink)? {
+                            kept.insert(id.clone(), src);
+                        } else {
+                            dropped_sources.insert(id.as_str());
+                        }
                     }
-                    style.sources = value.clone();
+                    style.sources = Json::Object(kept);
                 }
                 "layers" => {
                     layers_json = value
@@ -681,7 +729,7 @@ impl Style {
                 // `transition` animates changes, and `id` is a label. They
                 // are accepted and dropped (not written back by `to_value`).
                 "sprite" | "light" | "transition" | "id" => {}
-                other => return Err(StyleError::unsupported(other, "style property", other)),
+                other => sink.tolerate(StyleError::unsupported(other, "style property", other))?,
             }
         }
         if !saw_version {
@@ -689,7 +737,20 @@ impl Style {
         }
         let mut ids = HashSet::new();
         for (i, layer_json) in layers_json.iter().enumerate() {
-            let layer = Layer::from_json(layer_json, &format!("layers[{i}]"))?;
+            let path = format!("layers[{i}]");
+            let Some(layer) = Layer::parse(layer_json, &path, sink)? else {
+                continue;
+            };
+            if let Some(source) = layer.source.as_deref()
+                && dropped_sources.contains(source)
+            {
+                sink.tolerate(StyleError::unsupported(
+                    &format!("{path}.source"),
+                    "source",
+                    source,
+                ))?;
+                continue;
+            }
             if !ids.insert(layer.id.clone()) {
                 return Err(StyleError::invalid(
                     &format!("layers[{i}].id"),
@@ -772,6 +833,13 @@ impl Style {
 impl Layer {
     /// Parse one layer object found at `path`.
     pub fn from_json(json: &Json, path: &str) -> Result<Self, StyleError> {
+        Self::parse(json, path, &mut Sink(None))?
+            .ok_or_else(|| StyleError::invalid(path, "layer dropped"))
+    }
+
+    /// `None`: the layer uses a construct that cannot be skipped and the
+    /// sink is lenient, so it is dropped (the warning is already recorded).
+    fn parse(json: &Json, path: &str, sink: &mut Sink<'_>) -> Result<Option<Self>, StyleError> {
         let obj = json
             .as_object()
             .ok_or_else(|| StyleError::invalid(path, "a layer must be an object"))?;
@@ -810,11 +878,11 @@ impl Layer {
                     | "paint"
                     | "metadata"
             ) {
-                return Err(StyleError::unsupported(
+                sink.tolerate(StyleError::unsupported(
                     &format!("{path}.{key}"),
                     "layer property",
                     key,
-                ));
+                ))?;
             }
         }
         let section = |key: &str| -> Result<Option<&JsonMap>, StyleError> {
@@ -827,12 +895,20 @@ impl Layer {
                 .transpose()
         };
         let (layout, paint) = (section("layout")?, section("paint")?);
-        let (kind, visible) = parse_kind(&ty, layout, paint, path)?;
+        let parsed = parse_kind(&ty, layout, paint, path, sink);
+        let (kind, visible) = match parsed {
+            Ok(k) => k,
+            Err(e) => return sink.drop_layer(e),
+        };
 
-        let filter = obj
+        let filter = match obj
             .get("filter")
             .map(|f| Expr::parse_filter(f, &format!("{path}.filter")))
-            .transpose()?;
+            .transpose()
+        {
+            Ok(f) => f,
+            Err(e) => return sink.drop_layer(e),
+        };
         let source = get_str("source")?;
         let source_layer = get_str("source-layer")?;
         if !matches!(kind, LayerKind::Background(_)) {
@@ -846,7 +922,7 @@ impl Layer {
                 ));
             }
         }
-        Ok(Self {
+        Ok(Some(Self {
             id,
             source,
             source_layer,
@@ -856,7 +932,7 @@ impl Layer {
             visible,
             metadata: obj.get("metadata").cloned(),
             kind,
-        })
+        }))
     }
 
     /// Serialise to a layer object.
@@ -954,8 +1030,65 @@ fn write_props(kind: &LayerKind, layout: &mut JsonMap, paint: &mut JsonMap) {
     }
 }
 
-fn prop<T: PropertyValue>(value: &Json, path: &str) -> Result<Option<Property<T>>, StyleError> {
-    Property::parse(value, path).map(Some)
+/// Collects what a lenient parse skipped; strict (`None`) parses fail on
+/// the first unsupported construct instead.
+struct Sink<'a>(Option<&'a mut Vec<StyleError>>);
+
+impl Sink<'_> {
+    /// Skip `error` if it is an unsupported construct and the parse is
+    /// lenient (recording it); otherwise fail with it.
+    fn tolerate(&mut self, error: StyleError) -> Result<(), StyleError> {
+        match (&mut self.0, &error) {
+            (Some(warnings), StyleError::Unsupported { .. }) => {
+                warnings.push(error);
+                Ok(())
+            }
+            _ => Err(error),
+        }
+    }
+
+    /// Drop the whole layer for `error`, if it can be skipped.
+    fn drop_layer<T>(&mut self, error: StyleError) -> Result<Option<T>, StyleError> {
+        self.tolerate(error).map(|()| None)
+    }
+
+    /// A property value; one that cannot be used is skipped (`None`) when
+    /// lenient.
+    fn prop<T: PropertyValue>(
+        &mut self,
+        value: &Json,
+        path: &str,
+    ) -> Result<Option<Property<T>>, StyleError> {
+        match Property::parse(value, path) {
+            Ok(p) => Ok(Some(p)),
+            Err(e) => self.tolerate(e).map(|()| None),
+        }
+    }
+}
+
+/// A vector source, or `None` if it is unsupported and the parse is
+/// lenient. An unknown source property is removed from the kept copy.
+fn parse_source(src: &Json, path: &str, sink: &mut Sink<'_>) -> Result<Option<Json>, StyleError> {
+    let mut src = src.clone();
+    loop {
+        match VectorSource::from_json(&src, path) {
+            Ok(_) => return Ok(Some(src)),
+            Err(e @ StyleError::Unsupported { kind, .. }) if sink.0.is_some() => {
+                let property = (kind == "source property")
+                    .then(|| e.construct().map(str::to_string))
+                    .flatten();
+                sink.tolerate(e)?;
+                let removed = match (property, src.as_object_mut()) {
+                    (Some(key), Some(obj)) => obj.remove(&key).is_some(),
+                    _ => false,
+                };
+                if !removed {
+                    return Ok(None);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// `text-field`: an expression or a literal, with the legacy `{name}` token
@@ -973,7 +1106,7 @@ fn text_field(value: &Json, path: &str) -> Result<Option<Property<String>>, Styl
             None => Err(StyleError::unsupported(path, "text-field syntax", s)),
         };
     }
-    prop(value, path)
+    Property::parse(value, path).map(Some)
 }
 
 fn parse_kind(
@@ -981,6 +1114,7 @@ fn parse_kind(
     layout: Option<&JsonMap>,
     paint: Option<&JsonMap>,
     path: &str,
+    sink: &mut Sink<'_>,
 ) -> Result<(LayerKind, bool), StyleError> {
     let mut visible = true;
     let empty = JsonMap::new();
@@ -1013,28 +1147,28 @@ fn parse_kind(
     let kind = match ty {
         "background" => {
             let mut l = BackgroundLayer::default();
-            if let Some((k, _)) = layout_props.first() {
-                return Err(unsupported("layout", k));
+            for (k, _) in &layout_props {
+                sink.tolerate(unsupported("layout", k))?;
             }
             for (k, v) in paint {
                 match k.as_str() {
-                    "background-color" => l.color = prop(v, &pp(k))?,
-                    "background-opacity" => l.opacity = prop(v, &pp(k))?,
-                    _ => return Err(unsupported("paint", k)),
+                    "background-color" => l.color = sink.prop(v, &pp(k))?,
+                    "background-opacity" => l.opacity = sink.prop(v, &pp(k))?,
+                    _ => sink.tolerate(unsupported("paint", k))?,
                 }
             }
             LayerKind::Background(l)
         }
         "fill" => {
             let mut l = FillLayer::default();
-            if let Some((k, _)) = layout_props.first() {
-                return Err(unsupported("layout", k));
+            for (k, _) in &layout_props {
+                sink.tolerate(unsupported("layout", k))?;
             }
             for (k, v) in paint {
                 match k.as_str() {
-                    "fill-color" => l.color = prop(v, &pp(k))?,
-                    "fill-opacity" => l.opacity = prop(v, &pp(k))?,
-                    _ => return Err(unsupported("paint", k)),
+                    "fill-color" => l.color = sink.prop(v, &pp(k))?,
+                    "fill-opacity" => l.opacity = sink.prop(v, &pp(k))?,
+                    _ => sink.tolerate(unsupported("paint", k))?,
                 }
             }
             LayerKind::Fill(l)
@@ -1043,36 +1177,36 @@ fn parse_kind(
             let mut l = LineLayer::default();
             for (k, v) in &layout_props {
                 match k.as_str() {
-                    "line-cap" => l.cap = prop(v, &lp(k))?,
-                    "line-join" => l.join = prop(v, &lp(k))?,
-                    _ => return Err(unsupported("layout", k)),
+                    "line-cap" => l.cap = sink.prop(v, &lp(k))?,
+                    "line-join" => l.join = sink.prop(v, &lp(k))?,
+                    _ => sink.tolerate(unsupported("layout", k))?,
                 }
             }
             for (k, v) in paint {
                 match k.as_str() {
-                    "line-color" => l.color = prop(v, &pp(k))?,
-                    "line-width" => l.width = prop(v, &pp(k))?,
-                    "line-opacity" => l.opacity = prop(v, &pp(k))?,
-                    "line-dasharray" => l.dasharray = prop(v, &pp(k))?,
-                    _ => return Err(unsupported("paint", k)),
+                    "line-color" => l.color = sink.prop(v, &pp(k))?,
+                    "line-width" => l.width = sink.prop(v, &pp(k))?,
+                    "line-opacity" => l.opacity = sink.prop(v, &pp(k))?,
+                    "line-dasharray" => l.dasharray = sink.prop(v, &pp(k))?,
+                    _ => sink.tolerate(unsupported("paint", k))?,
                 }
             }
             LayerKind::Line(l)
         }
         "circle" => {
             let mut l = CircleLayer::default();
-            if let Some((k, _)) = layout_props.first() {
-                return Err(unsupported("layout", k));
+            for (k, _) in &layout_props {
+                sink.tolerate(unsupported("layout", k))?;
             }
             for (k, v) in paint {
                 match k.as_str() {
-                    "circle-radius" => l.radius = prop(v, &pp(k))?,
-                    "circle-color" => l.color = prop(v, &pp(k))?,
-                    "circle-opacity" => l.opacity = prop(v, &pp(k))?,
-                    "circle-stroke-color" => l.stroke_color = prop(v, &pp(k))?,
-                    "circle-stroke-width" => l.stroke_width = prop(v, &pp(k))?,
-                    "circle-stroke-opacity" => l.stroke_opacity = prop(v, &pp(k))?,
-                    _ => return Err(unsupported("paint", k)),
+                    "circle-radius" => l.radius = sink.prop(v, &pp(k))?,
+                    "circle-color" => l.color = sink.prop(v, &pp(k))?,
+                    "circle-opacity" => l.opacity = sink.prop(v, &pp(k))?,
+                    "circle-stroke-color" => l.stroke_color = sink.prop(v, &pp(k))?,
+                    "circle-stroke-width" => l.stroke_width = sink.prop(v, &pp(k))?,
+                    "circle-stroke-opacity" => l.stroke_opacity = sink.prop(v, &pp(k))?,
+                    _ => sink.tolerate(unsupported("paint", k))?,
                 }
             }
             LayerKind::Circle(l)
@@ -1082,29 +1216,29 @@ fn parse_kind(
             for (k, v) in &layout_props {
                 let p = lp(k);
                 match k.as_str() {
-                    "symbol-placement" => l.placement = prop(v, &p)?,
-                    "symbol-sort-key" => l.sort_key = prop(v, &p)?,
+                    "symbol-placement" => l.placement = sink.prop(v, &p)?,
+                    "symbol-sort-key" => l.sort_key = sink.prop(v, &p)?,
                     "text-field" => l.text_field = text_field(v, &p)?,
-                    "text-font" => l.text_font = prop(v, &p)?,
-                    "text-size" => l.text_size = prop(v, &p)?,
-                    "text-transform" => l.text_transform = prop(v, &p)?,
-                    "text-anchor" => l.text_anchor = prop(v, &p)?,
-                    "text-offset" => l.text_offset = prop(v, &p)?,
-                    "text-padding" => l.text_padding = prop(v, &p)?,
-                    "text-allow-overlap" => l.text_allow_overlap = prop(v, &p)?,
-                    "text-max-angle" => l.text_max_angle = prop(v, &p)?,
-                    "text-rotation-alignment" => l.text_rotation_alignment = prop(v, &p)?,
-                    _ => return Err(unsupported("layout", k)),
+                    "text-font" => l.text_font = sink.prop(v, &p)?,
+                    "text-size" => l.text_size = sink.prop(v, &p)?,
+                    "text-transform" => l.text_transform = sink.prop(v, &p)?,
+                    "text-anchor" => l.text_anchor = sink.prop(v, &p)?,
+                    "text-offset" => l.text_offset = sink.prop(v, &p)?,
+                    "text-padding" => l.text_padding = sink.prop(v, &p)?,
+                    "text-allow-overlap" => l.text_allow_overlap = sink.prop(v, &p)?,
+                    "text-max-angle" => l.text_max_angle = sink.prop(v, &p)?,
+                    "text-rotation-alignment" => l.text_rotation_alignment = sink.prop(v, &p)?,
+                    _ => sink.tolerate(unsupported("layout", k))?,
                 }
             }
             for (k, v) in paint {
                 let p = pp(k);
                 match k.as_str() {
-                    "text-color" => l.text_color = prop(v, &p)?,
-                    "text-halo-color" => l.text_halo_color = prop(v, &p)?,
-                    "text-halo-width" => l.text_halo_width = prop(v, &p)?,
-                    "text-opacity" => l.text_opacity = prop(v, &p)?,
-                    _ => return Err(unsupported("paint", k)),
+                    "text-color" => l.text_color = sink.prop(v, &p)?,
+                    "text-halo-color" => l.text_halo_color = sink.prop(v, &p)?,
+                    "text-halo-width" => l.text_halo_width = sink.prop(v, &p)?,
+                    "text-opacity" => l.text_opacity = sink.prop(v, &p)?,
+                    _ => sink.tolerate(unsupported("paint", k))?,
                 }
             }
             LayerKind::Symbol(l)
@@ -1293,6 +1427,136 @@ mod tests {
         let mut d = doc(json!([]));
         d["pitch"] = json!(30);
         assert!(Style::from_value(&d).is_err());
+    }
+
+    fn lenient(d: &Json) -> (Style, Vec<StyleError>) {
+        Style::from_value_lenient(d).expect("lenient parse")
+    }
+
+    fn ids(style: &Style) -> Vec<&str> {
+        style.layers.iter().map(|l| l.id.as_str()).collect()
+    }
+
+    #[test]
+    fn lenient_parse_skips_each_kind_of_unsupported_construct() {
+        let mut d = doc(json!([
+            {"id": "ok", "type": "fill", "source": "s", "source-layer": "water",
+             "paint": {"fill-color": "#112233"}},
+            {"id": "raster", "type": "raster", "source": "s"},
+            {"id": "ext", "type": "fill-extrusion", "source": "s", "source-layer": "building"},
+            {"id": "props", "type": "fill", "source": "s", "source-layer": "water",
+             "ref": "x",
+             "paint": {"fill-color": "#ffffff", "fill-outline-color": "#000000",
+                       "fill-opacity": ["concat", "a", "b"]}},
+            {"id": "line", "type": "line", "source": "s", "source-layer": "highway",
+             "layout": {"line-miter-limit": 2, "line-cap": "round"},
+             "paint": {"line-blur": 1, "line-width": 2}},
+            {"id": "filtered", "type": "fill", "source": "s", "source-layer": "water",
+             "filter": ["==", "$type", "Polygon"]},
+            {"id": "tokens", "type": "symbol", "source": "s", "source-layer": "place",
+             "layout": {"text-field": "{a} {b}"}},
+            {"id": "format", "type": "symbol", "source": "s", "source-layer": "place",
+             "layout": {"text-field": ["format", "a"]}},
+            {"id": "sym", "type": "symbol", "source": "s", "source-layer": "place",
+             "layout": {"text-field": "{name}", "text-max-width": 8, "icon-image": "x",
+                        "text-size": {"property": "p", "stops": [[1, 2]]}},
+             "paint": {"text-color": "#000000", "icon-color": "#fff"}},
+            {"id": "on-dem", "type": "fill", "source": "dem", "source-layer": "x"},
+        ]));
+        d["sources"]["dem"] = json!({"type": "raster-dem", "url": "x"});
+        d["sources"]["s"]["promoteId"] = json!("id");
+        d["terrain"] = json!({"source": "dem"});
+        d["pitch"] = json!(30);
+        d["bearing"] = json!(10);
+        let (style, warnings) = lenient(&d);
+
+        // Whole layers dropped: type, filter, text-field, dropped source.
+        assert_eq!(ids(&style), ["ok", "props", "line", "sym"]);
+        // Everything else is kept, minus the offending property.
+        let Some(LayerKind::Fill(props)) = style.layer("props").map(|l| &l.kind) else {
+            panic!("fill layer");
+        };
+        assert!(props.color.is_some() && props.opacity.is_none());
+        let Some(LayerKind::Line(line)) = style.layer("line").map(|l| &l.kind) else {
+            panic!("line layer");
+        };
+        assert!(line.cap.is_some() && line.width.is_some());
+        let Some(LayerKind::Symbol(sym)) = style.layer("sym").map(|l| &l.kind) else {
+            panic!("symbol layer");
+        };
+        assert!(sym.text_field.is_some() && sym.text_color.is_some() && sym.text_size.is_none());
+        // Unsupported sources are dropped, unsupported source keys removed.
+        assert!(style.sources.get("dem").is_none());
+        assert!(style.sources["s"].get("promoteId").is_none());
+
+        let mut got: Vec<&str> = warnings.iter().filter_map(StyleError::construct).collect();
+        got.sort_unstable();
+        let mut want = [
+            "terrain",
+            "non-zero pitch",
+            "non-zero bearing",
+            "raster-dem",
+            "promoteId",
+            "raster",
+            "fill-extrusion",
+            "ref",
+            "fill-outline-color",
+            "concat",
+            "line-miter-limit",
+            "line-blur",
+            "$type",
+            "{a} {b}",
+            "format",
+            "text-max-width",
+            "icon-image",
+            "property function",
+            "icon-color",
+            "dem",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want, "{warnings:#?}");
+        assert_eq!(warnings.len(), want.len(), "no warning lacks a construct");
+        // Warnings carry the JSON path.
+        assert!(warnings.iter().any(|w| {
+            w.to_string()
+                .starts_with("layers[3].paint.fill-outline-color:")
+        }));
+    }
+
+    #[test]
+    fn lenient_parse_still_fails_on_malformed_input() {
+        let bad = [
+            doc(json!([{"id": "l", "type": "bogus", "source": "s"}])),
+            doc(json!([layer(
+                json!({"type": "fill", "paint": {"fill-color": "nope"}})
+            )])),
+            doc(json!([layer(json!({"type": "fill", "filter": ["=="]}))])),
+            doc(json!([
+                layer(json!({"type": "fill"})),
+                layer(json!({"type": "fill"}))
+            ])),
+            doc(json!([layer(json!({"type": "fill", "source": "missing"}))])),
+            json!({"version": 7, "layers": []}),
+            json!({"layers": []}),
+        ];
+        for d in bad {
+            assert!(Style::from_value(&d).is_err());
+            let err = Style::from_value_lenient(&d).expect_err(&d.to_string());
+            assert!(!matches!(err, StyleError::Unsupported { .. }), "{err}");
+        }
+        assert!(matches!(
+            Style::from_json_lenient("{"),
+            Err(StyleError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn lenient_parse_of_a_supported_style_matches_the_strict_parse() {
+        let text = crate::default_style().to_json();
+        let strict = Style::from_json(&text).unwrap();
+        let (style, warnings) = Style::from_json_lenient(&text).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(style.to_value(), strict.to_value());
     }
 
     #[test]

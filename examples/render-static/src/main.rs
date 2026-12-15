@@ -88,7 +88,12 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
         Some(path) => {
             let text = std::fs::read_to_string(path)
                 .map_err(|e| format!("reading style {}: {e}", path.display()))?;
-            Style::from_json(&text).map_err(|e| format!("style {}: {e}", path.display()))?
+            let (style, skipped) = Style::from_json_lenient(&text)
+                .map_err(|e| format!("style {}: {e}", path.display()))?;
+            for skip in &skipped {
+                warn!(style = %path.display(), "skipped: {skip}");
+            }
+            style
         }
         None => osmic_style::default_style(),
     };
@@ -343,10 +348,18 @@ mod tests {
         assert!(run(args(dir.path(), "nonsense")).await.is_err());
         let mut a = args(dir.path(), "0,0,1,1");
         let style = dir.path().join("style.json");
-        std::fs::write(&style, r#"{"version": 8, "sources": {}, "layers": [{"id": "x", "type": "raster", "source": "s"}]}"#).unwrap();
+        std::fs::write(&style, r#"{"version": 8, "sources": {}, "layers": [{"id": "x", "type": "bogus", "source": "s"}]}"#).unwrap();
         a.style = Some(style);
         let err = run(a).await.unwrap_err().to_string();
-        assert!(err.contains("raster"), "{err}");
+        assert!(err.contains("bogus"), "{err}");
+        // Constructs the renderer lacks are skipped, not fatal.
+        let mut a = args(dir.path(), "0,0,1,1");
+        let style = dir.path().join("lenient.json");
+        std::fs::write(&style, r#"{"version": 8, "sources": {}, "layers": [{"id": "x", "type": "raster", "source": "s"}]}"#).unwrap();
+        a.style = Some(style);
+        run(a)
+            .await
+            .expect("a style with an unsupported layer type renders");
         let mut a = args(dir.path(), "0,0,1,1");
         a.font = vec![dir.path().join("missing.ttf")];
         assert!(run(a).await.is_err());
