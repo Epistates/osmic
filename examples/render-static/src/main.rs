@@ -258,7 +258,7 @@ mod tests {
         let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| {
             let attributes = attrs
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), (*v).into()))
                 .collect();
             TileFeature::new(None, geom_type, parts, attributes)
         };

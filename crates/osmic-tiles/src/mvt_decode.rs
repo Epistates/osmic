@@ -6,13 +6,12 @@
 //! polygons by winding order as MVT 2.1 requires (positive area = new
 //! exterior, negative = hole of the preceding exterior).
 
-use std::fmt;
-
 use geo_types::{Coord, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon};
 
 use osmic_core::mercator::{unit_x_to_lon, unit_y_to_lat};
 use osmic_core::{Geometry, TileCoord};
 
+pub use crate::model::AttrValue;
 use crate::model::{GeomType, TileFeature, TileLayer, ring_area2};
 pub use crate::proto::DecodeError;
 use crate::proto::{Field, Reader, packed_varints, zigzag_decode32};
@@ -21,101 +20,6 @@ fn invalid(what: &'static str, detail: impl Into<String>) -> DecodeError {
     DecodeError::Invalid {
         what,
         detail: detail.into(),
-    }
-}
-
-/// A feature attribute value with the type it has in the tile.
-///
-/// Keeping the type lets style filters compare numbers with numbers and
-/// booleans with booleans, as MapLibre does. [`fmt::Display`] gives the
-/// value's text (`1.5`, `-3`, `true`).
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum AttrValue {
-    /// `string_value`.
-    String(String),
-    /// `float_value`.
-    Float(f32),
-    /// `double_value`.
-    Double(f64),
-    /// `int_value` or `sint_value`.
-    Int(i64),
-    /// `uint_value`.
-    UInt(u64),
-    /// `bool_value`.
-    Bool(bool),
-}
-
-impl AttrValue {
-    /// The string, if this is a string value.
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// The value as a double, if it is numeric (64-bit integers beyond
-    /// 2^53 lose precision, as in JavaScript).
-    pub fn as_f64(&self) -> Option<f64> {
-        match *self {
-            Self::Float(v) => Some(f64::from(v)),
-            Self::Double(v) => Some(v),
-            Self::Int(v) => Some(v as f64),
-            Self::UInt(v) => Some(v as f64),
-            Self::String(_) | Self::Bool(_) => None,
-        }
-    }
-
-    /// The boolean, if this is a boolean value.
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for AttrValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::String(s) => f.write_str(s),
-            Self::Float(v) => write!(f, "{v}"),
-            Self::Double(v) => write!(f, "{v}"),
-            Self::Int(v) => write!(f, "{v}"),
-            Self::UInt(v) => write!(f, "{v}"),
-            Self::Bool(v) => write!(f, "{v}"),
-        }
-    }
-}
-
-impl From<String> for AttrValue {
-    fn from(s: String) -> Self {
-        Self::String(s)
-    }
-}
-
-impl From<&str> for AttrValue {
-    fn from(s: &str) -> Self {
-        Self::String(s.to_string())
-    }
-}
-
-impl From<f64> for AttrValue {
-    fn from(v: f64) -> Self {
-        Self::Double(v)
-    }
-}
-
-impl From<i64> for AttrValue {
-    fn from(v: i64) -> Self {
-        Self::Int(v)
-    }
-}
-
-impl From<bool> for AttrValue {
-    fn from(v: bool) -> Self {
-        Self::Bool(v)
     }
 }
 
@@ -302,10 +206,7 @@ fn decode_commands(geom_type: GeomType, data: &[u8]) -> Result<Vec<Vec<[i32; 2]>
     Ok(parts)
 }
 
-/// A feature's geometry (`attributes` left empty) and typed attributes.
-type RawFeature = (TileFeature, Vec<(String, AttrValue)>);
-
-fn decode_feature(raw: &RawLayer<'_>, data: &[u8]) -> Result<Option<RawFeature>, DecodeError> {
+fn decode_feature(raw: &RawLayer<'_>, data: &[u8]) -> Result<Option<TileFeature>, DecodeError> {
     let mut r = Reader::new(data);
     let (mut id, mut geom_type, mut geometry, mut tags) = (None, None, &[][..], &[][..]);
     while let Some((field, value)) = r.next_field()? {
@@ -340,13 +241,12 @@ fn decode_feature(raw: &RawLayer<'_>, data: &[u8]) -> Result<Option<RawFeature>,
         id,
         geom_type,
         parts,
-        attributes: Vec::new(),
+        attributes,
     };
-    Ok(Some((feature, attributes)))
+    Ok(Some(feature))
 }
 
-/// Decode an MVT tile into tile-local layers. Attribute values become
-/// their text (see [`AttrValue`]'s `Display`); [`decode_tile`] keeps them
+/// Decode an MVT tile into tile-local layers, keeping attribute values
 /// typed.
 pub fn decode_layers(data: &[u8]) -> Result<Vec<TileLayer>, DecodeError> {
     raw_layers(data)?
@@ -356,15 +256,6 @@ pub fn decode_layers(data: &[u8]) -> Result<Vec<TileLayer>, DecodeError> {
                 .features
                 .iter()
                 .filter_map(|f| decode_feature(&raw, f).transpose())
-                .map(|f| {
-                    f.map(|(mut feature, attributes)| {
-                        feature.attributes = attributes
-                            .into_iter()
-                            .map(|(k, v)| (k, v.to_string()))
-                            .collect();
-                        feature
-                    })
-                })
                 .collect::<Result<_, _>>()?;
             Ok(TileLayer {
                 name: raw.name,
@@ -479,12 +370,13 @@ pub fn decode_tile(data: &[u8], tile: TileCoord) -> Result<Vec<DecodedFeature>, 
     let mut out = Vec::new();
     for raw in raw_layers(data)? {
         for data in &raw.features {
-            let Some((f, attributes)) = decode_feature(&raw, data)? else {
+            let Some(mut f) = decode_feature(&raw, data)? else {
                 continue;
             };
             let Some(geometry) = to_geographic(&f, raw.extent, tile) else {
                 continue;
             };
+            let attributes = std::mem::take(&mut f.attributes);
             let mut class = None;
             let mut name = None;
             let mut tags = Vec::with_capacity(attributes.len());
@@ -696,13 +588,12 @@ mod tests {
         assert_eq!(attr("oneway"), Some(AttrRef::Bool(true)));
         assert_eq!(attr("name"), Some(AttrRef::Number(9.0)));
         assert_eq!(attr("missing"), None);
-        // The tile-local decoder and the tables still give text.
+        // The tile-local decoder keeps types; the tables give text.
         let layers = decode_layers(&typed_tile()).unwrap();
-        let text: Vec<&str> = layers[0].features[0]
-            .attributes
-            .iter()
-            .map(|(_, v)| v.as_str())
-            .collect();
+        let attrs = &layers[0].features[0].attributes;
+        assert_eq!(attrs[1].1, AttrValue::Float(1.5));
+        assert_eq!(attrs[6].1, AttrValue::Bool(true));
+        let text: Vec<String> = attrs.iter().map(|(_, v)| v.to_string()).collect();
         assert_eq!(
             text,
             ["primary", "1.5", "2.25", "2", "7", "-3", "true", "9"]
