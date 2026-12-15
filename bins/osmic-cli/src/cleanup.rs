@@ -6,7 +6,8 @@
 //! process. The handler installed here (SIGINT, SIGTERM and SIGHUP on
 //! Unix; console events on Windows) deletes this process's temporaries in
 //! every registered directory, then exits with the shell's status for the
-//! signal: 128 + its number (130 for Ctrl-C, 143 for SIGTERM).
+//! signal: 128 + its number (130 for Ctrl-C, 143 for SIGTERM). A second
+//! signal while the cleanup runs exits at once with its own status.
 //!
 //! `osmic serve` does not install it: the server handles SIGINT/SIGTERM
 //! itself and drains before exiting.
@@ -76,6 +77,31 @@ fn exit_status(signal: i32) -> i32 {
     128 + signal
 }
 
+/// Run `cleanup` (which should exit) with the status for the first signal
+/// of `signals`; a second signal while it runs calls `exit` at once with
+/// the status for that signal, so a stuck or slow cleanup can be cut short.
+#[cfg(unix)]
+fn on_signals(
+    mut signals: impl Iterator<Item = i32>,
+    cleanup: impl FnOnce(i32) + Send + 'static,
+    exit: impl FnOnce(i32),
+) {
+    let Some(first) = signals.next() else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("osmic-cleanup".into())
+        .spawn(move || cleanup(exit_status(first)));
+    if spawned.is_err() {
+        // No thread to clean up in: nothing to wait for.
+        exit(exit_status(first));
+        return;
+    }
+    if let Some(again) = signals.next() {
+        exit(exit_status(again));
+    }
+}
+
 /// Install the interrupt handler (once, at startup).
 #[cfg(unix)]
 pub fn install() {
@@ -91,9 +117,11 @@ pub fn install() {
     let spawned = std::thread::Builder::new()
         .name("osmic-signals".into())
         .spawn(move || {
-            if let Some(signal) = signals.forever().next() {
-                interrupted(exit_status(signal));
-            }
+            on_signals(
+                signals.forever(),
+                |s| interrupted(s),
+                |s| std::process::exit(s),
+            );
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "could not start the interrupt handler");
@@ -120,6 +148,39 @@ mod tests {
         use signal_hook::consts::signal::{SIGINT, SIGTERM};
         assert_eq!(exit_status(SIGINT), 130);
         assert_eq!(exit_status(SIGTERM), 143);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_signal_exits_while_cleanup_runs() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (release, blocked) = mpsc::channel::<()>();
+        let (started_tx, started) = mpsc::channel::<i32>();
+        let (signal_tx, signal_rx) = mpsc::channel::<i32>();
+        let (exit_tx, exited) = mpsc::channel::<i32>();
+        let watcher = std::thread::spawn(move || {
+            on_signals(
+                signal_rx.into_iter(),
+                move |status| {
+                    started_tx.send(status).expect("started");
+                    // Cleanup that never finishes by itself.
+                    let _ = blocked.recv();
+                },
+                move |status| exit_tx.send(status).expect("exit"),
+            );
+        });
+        signal_tx.send(2).expect("first");
+        assert_eq!(started.recv_timeout(Duration::from_secs(5)), Ok(130));
+        assert!(
+            exited.try_recv().is_err(),
+            "the first signal only cleans up"
+        );
+        signal_tx.send(15).expect("second");
+        assert_eq!(exited.recv_timeout(Duration::from_secs(5)), Ok(143));
+        watcher.join().expect("watcher");
+        drop(release);
     }
 
     #[test]
