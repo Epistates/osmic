@@ -429,3 +429,32 @@ fn duplicate_node_ids_resolve_to_the_last_block_in_every_store() {
         }
     }
 }
+
+#[test]
+fn negative_node_ids_need_a_sparse_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("neg.osm.pbf");
+    let mut w = PbfWriter::new(
+        std::fs::File::create(&path).expect("create"),
+        &PbfWriterOptions::new(),
+    )
+    .expect("header");
+    w.write_node(-5, fc(1, 1), &[]).expect("node");
+    w.write_node(5, fc(2, 2), &[]).expect("node");
+    w.finish().expect("finish");
+
+    let sparse = osmic_osm::scan_nodes(&path, &NodeStorage::Sparse, &|_| false).expect("sparse");
+    assert!(sparse.index.is_some());
+    let err = osmic_osm::scan_nodes(
+        &path,
+        &NodeStorage::DenseMemory { max_node_id: 100 },
+        &|_| false,
+    )
+    .err()
+    .expect("dense must refuse");
+    assert!(
+        matches!(err, OsmError::NegativeNodeId { id: -5 }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("--node-store sparse"), "{err}");
+}

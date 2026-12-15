@@ -30,7 +30,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::{info, warn};
 
 use osmic_core::{BBox, FixedCoord, Geometry, NodeLocationStore, OsmId, OsmType};
-use osmic_index::{DenseNodeStore, NodeIndex, NodeRun, SparseNodeIndex};
+use osmic_index::{DenseNodeStore, NodeIndex, NodeRun, NodeStoreError, SparseNodeIndex};
 
 use crate::classify::{Classified, KeyValues, classify, closed_way_is_area};
 use crate::error::OsmError;
@@ -52,13 +52,19 @@ pub enum NodeStorage {
     Sparse,
     /// Dense in-memory array indexed by node id (8 bytes per possible id;
     /// only pages that receive nodes use RAM).
+    ///
+    /// Holds ids `0..=max_node_id` only: a negative id fails the run with
+    /// [`OsmError::NegativeNodeId`] (use [`NodeStorage::Sparse`] for such
+    /// inputs). Where an id occurs more than once, the last occurrence in
+    /// file order wins, as with sparse storage.
     DenseMemory {
         /// Largest node id the store holds; a larger id in the input fails
         /// the run with [`OsmError::NodeStore`].
         max_node_id: i64,
     },
     /// Dense memory-mapped file, for node locations that do not fit in
-    /// RAM. Created (or truncated) on every run.
+    /// RAM. Created (or truncated) on every run. The same id rules apply
+    /// as for [`NodeStorage::DenseMemory`].
     DenseFile {
         /// The store file.
         path: PathBuf,
@@ -486,7 +492,8 @@ pub struct NodeScan {
 /// As [`read_header`] for the header; [`OsmError::Pbf`] or
 /// [`OsmError::Block`] for unreadable data; [`OsmError::NodeStore`] if a
 /// dense store cannot be created or flushed, or a node id exceeds its
-/// `max_node_id`.
+/// `max_node_id`; [`OsmError::NegativeNodeId`] for a negative node id with
+/// a dense store.
 pub fn scan_nodes(
     path: &Path,
     storage: &NodeStorage,
@@ -623,8 +630,16 @@ fn scan_block(
             };
             if let Some(d) = dense {
                 // A swap, not a store: it reports a racing duplicate id.
-                if d.replace(id, c)?.is_some_and(|old| old != c) {
-                    out.conflicts.push(id);
+                match d.replace(id, c) {
+                    Ok(old) => {
+                        if old.is_some_and(|old| old != c) {
+                            out.conflicts.push(id);
+                        }
+                    }
+                    Err(NodeStoreError::IdOutOfRange { id, .. }) if id < 0 => {
+                        return Err(OsmError::NegativeNodeId { id });
+                    }
+                    Err(e) => return Err(e.into()),
                 }
             } else if collect_sparse {
                 run.push(id, c);
