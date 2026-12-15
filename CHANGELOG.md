@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## 0.2.0 - Unreleased
+## 0.2.0 - 2026-12-14
 
 This release rewrites most of the pipeline for correctness and scale. On the
 United States extract (10.8 GB PBF) it generates z0–14 tiles in under six
@@ -70,6 +70,31 @@ dense node store alone reserved 97 GB).
   `ReplError::UnsupportedInput` (both were `ReplError::State`).
   `state::format_iso8601` returns an `Option`.
 - `osmic-serve`: `ServeError::Archive` carries a typed `OpenArchiveError`.
+- `osmic-tiles`: `Renderer::new` returns a `Result` and rejects an invalid
+  `RenderConfig` (checked by the new `RenderConfig::validate`) instead of
+  rendering nothing. `TileFeature`, `TileLayer`, `DecodedFeature`,
+  `ArchiveInfo`, `LayerStats`, `AssembledTile`, `RenderedFeature` and
+  `LayerTables` are `#[non_exhaustive]`; build them with their `new`
+  constructors.
+- `osmic-core`: `TileRange`, `ColorParseError` and `ZoomOutOfRange` are
+  `#[non_exhaustive]`, and a deserialized `TileCoord` must lie on the grid
+  at its zoom.
+- `osmic-style`, `osmic-render`, `osmic-text`: the style model (`Style`,
+  `Layer`, `VectorSource`, the `*Layer` structs), the resolved
+  `FillStyle`/`LineStyle`/`CircleStyle`/`SymbolStyle`, `Interpolation`,
+  `EvalContext`, `LabelCandidate` (build it with `LabelCandidate::new`),
+  `PlacedLabel`, `SceneGraph` and `RenderLayer` are `#[non_exhaustive]`,
+  and `PropertyValue` is sealed.
+- A dense node store refuses a negative node id with
+  `OsmError::NegativeNodeId`, which points to `--node-store sparse`.
+- `osmic-repl`: `update_pbf` fails when the start sequence is ahead of the
+  server and rejects zero limits (`ReplError::InvalidOption`). A
+  replication URL with credentials is refused
+  (`ReplError::UrlCredentials`).
+- `--node-store file:PATH` refuses an existing file unless `--force`, and
+  the store is deleted when the run ends. A path ending in `:DIGITS` needs a
+  trailing `:` (`file:/a:2024:`). `--max-diffs`, `--max-diff-mb`,
+  `--timeout` and `--memory-mb` reject 0.
 
 ### Added
 
@@ -110,6 +135,16 @@ dense node store alone reserved 97 GB).
   the file.
 - Every library crate documents its whole public API and warns on missing
   docs.
+- `osmic serve --idle-timeout` (default 60 s) closes connections with no
+  request in flight, for HTTP/1 and HTTP/2, and HTTP/2 clients are pinged;
+  `TileServerConfig` gained `idle_timeout` and `http2_keep_alive`.
+- Styles may use legacy zoom functions (`{"base": …, "stops": …}`), which
+  become `interpolate` or `step` expressions; other legacy functions are
+  reported as unsupported. `sprite`, `light`, `transition` and `id` are
+  accepted and ignored.
+- `TileGeneratorConfig::validate`, `BBox::clamped_to_world`,
+  `SceneOptions::with_zoom`, `DenseNodeStore::replace`, `ArchiveInfo::new`
+  and `osmic inspect --force`.
 
 ### Changed
 
@@ -118,8 +153,19 @@ dense node store alone reserved 97 GB).
   each PBF block's string table is decoded once.
 - Douglas–Peucker simplification is iterative on squared distances.
 - The `osmic` binary uses mimalloc. PBF blocks inflate with zlib-rs.
-- Dependencies updated to current releases, including wgpu 30, cosmic-text
-  0.19, geo 0.33, rstar 0.13, pmtiles 0.24 and tower-http 0.7.
+- Dependencies updated to current releases, including wgpu 31, pmtiles
+  0.28, mlt-core 0.28, geo 0.34, rstar 0.14, lru 0.19, jiff 1, cosmic-text
+  0.19 and tower-http 0.7. MLT tiles use mlt-core's default encoder
+  profile.
+- `osmic serve` inflates gzip tiles for clients without gzip support on
+  the blocking pool, a few at a time.
+- The viewer evaluates the style at the camera zoom past the archive's
+  deepest tiles, so line widths keep scaling and layers with a higher
+  `minzoom` appear.
+- `osmic extract` keeps `contact:*` tags and every other tag whose value
+  no dedicated column holds; only promoted values leave the `tags` column.
+- The replication client retries only transient failures (I/O, timeouts,
+  5xx and 429), not TLS, DNS or redirect errors.
 - `osmic update` copies the blocks no change touches verbatim, and
   re-encodes touched blocks with each object's metadata.
 - Tile attributes are handled once per feature rather than once per tile
@@ -180,6 +226,31 @@ dense node store alone reserved 97 GB).
 - `TileCoord::children` returns `None` for an off-grid coordinate instead
   of overflowing, and `BBox::world` uses the same latitude limit as the
   Mercator projection.
+- Dense node stores resolve a duplicate node id in file order (the last
+  one wins, as in the sparse store) instead of by thread timing.
+- A multipolygon hole whose vertices all lie on its outer ring is nested
+  as a hole instead of becoming a second outer ring.
+- `PbfWriter` is unusable after a write error, so a retry cannot write a
+  block twice, and warns when dropped without `finish`.
+- Unnamed entities are never deduplicated by `osmic extract`.
+- PMTiles header bounds and centre stay ordered when all data lies beyond
+  the Mercator latitude limit.
+- MVT encoding drops a polygon with its holes when its exterior is too
+  short, and omits layers whose features all encode to nothing.
+- `Color::from_hex` accepts hex digits only.
+- Line labels no longer split where a clipped polyline meets an interior
+  vertex, so long roads keep their labels. Labels too large to draw no
+  longer block others.
+- `Camera::fit_bbox` centres on the Mercator midpoint, so tall boxes at
+  high latitudes are framed evenly.
+- `osmic extract --bbox` accepts a negative first longitude.
+- `extract`, `generate-tiles` and `update` refuse an output that is a
+  directory, the input, the `--style` file or in an unwritable directory
+  before doing any work, and `generate-tiles` checks its tile settings
+  before loading GeoJSON.
+- A second SIGINT or SIGTERM during cleanup exits at once.
+- A plugin hook that panics cleans up the app, so a later `App::build`
+  fails instead of reporting a built app.
 
 ## 0.1.1 - 2026-05-07
 
