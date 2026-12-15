@@ -587,6 +587,25 @@ async fn slow_headers_are_cut_off() {
 }
 
 #[tokio::test]
+async fn idle_connections_are_closed() {
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    let (addr, tx, task, _f) =
+        spawn_server(|c| c.idle_timeout(Duration::from_millis(200)), None).await;
+    // A client that connects and never sends a byte (an HTTP/2 client can
+    // idle just as well) must not hold its connection slot forever.
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut buf))
+        .await
+        .expect("idle connection closed by the server")
+        .unwrap();
+    assert!(buf.is_empty());
+    tx.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn connections_beyond_the_limit_wait() {
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;

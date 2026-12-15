@@ -2,8 +2,8 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::error_handling::HandleErrorLayer;
@@ -149,6 +149,11 @@ impl TileServer {
     /// [`max_connections`](TileServerConfig::max_connections) at a time, and
     /// a client must send each request's headers within
     /// [`header_read_timeout`](TileServerConfig::header_read_timeout).
+    /// A connection with no request in flight is closed after
+    /// [`idle_timeout`](TileServerConfig::idle_timeout), and an HTTP/2 client
+    /// that stops answering keep-alive pings is dropped after
+    /// [`http2_keep_alive_timeout`](TileServerConfig::http2_keep_alive_timeout),
+    /// so idle or stalled clients cannot hold every connection slot.
     ///
     /// When `shutdown` completes, `/readyz` starts failing at once; the
     /// server keeps accepting for [`drain_delay`](TileServerConfig::drain_delay)
@@ -192,10 +197,14 @@ impl TileServer {
             .timer(TokioTimer::new())
             .header_read_timeout(config.header_read_timeout)
             .keep_alive(true);
-        builder.http2().timer(TokioTimer::new());
+        builder
+            .http2()
+            .timer(TokioTimer::new())
+            .keep_alive_interval(config.http2_keep_alive_interval)
+            .keep_alive_timeout(config.http2_keep_alive_timeout);
+        let idle_timeout = config.idle_timeout;
         let connections = Arc::new(Semaphore::new(config.max_connections));
         let graceful = GracefulShutdown::new();
-        let service = TowerToHyperService::new(self.router.clone());
         let mut tasks = JoinSet::new();
 
         loop {
@@ -220,13 +229,37 @@ impl TileServer {
                     }
                 },
             };
+            let activity = Arc::new(Activity::new());
+            let tracked = ServiceBuilder::new()
+                .map_future({
+                    let activity = Arc::clone(&activity);
+                    move |response| {
+                        let in_flight = InFlight::begin(Arc::clone(&activity));
+                        async move {
+                            let response = response.await;
+                            drop(in_flight);
+                            response
+                        }
+                    }
+                })
+                .service(self.router.clone());
             let conn = builder
-                .serve_connection_with_upgrades(TokioIo::new(stream), service.clone())
+                .serve_connection_with_upgrades(
+                    TokioIo::new(stream),
+                    TowerToHyperService::new(tracked),
+                )
                 .into_owned();
             let conn = graceful.watch(conn);
             tasks.spawn(async move {
-                if let Err(e) = conn.await {
-                    tracing::debug!(error = %e, "connection ended with an error");
+                tokio::select! {
+                    result = conn => {
+                        if let Err(e) = result {
+                            tracing::debug!(error = %e, "connection ended with an error");
+                        }
+                    }
+                    () = activity.idle_for(idle_timeout) => {
+                        tracing::debug!("closing idle connection");
+                    }
                 }
                 drop(permit);
             });
@@ -245,6 +278,66 @@ impl TileServer {
         }
         tasks.shutdown().await;
         Ok(())
+    }
+}
+
+/// Request activity on one connection, to close it once it has idled.
+struct Activity {
+    started: Instant,
+    in_flight: AtomicUsize,
+    /// Milliseconds since `started` at the last request start or end.
+    last: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            in_flight: AtomicUsize::new(0),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = self.started.elapsed().as_millis() as u64;
+        self.last.store(ms, Ordering::Relaxed);
+    }
+
+    /// Completes once no request has been in flight for `timeout`.
+    async fn idle_for(&self, timeout: Duration) {
+        loop {
+            let wait = if self.in_flight.load(Ordering::Acquire) == 0 {
+                let idle = self
+                    .started
+                    .elapsed()
+                    .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)));
+                if idle >= timeout {
+                    return;
+                }
+                timeout - idle
+            } else {
+                timeout
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
+
+/// Marks a request in flight on a connection until dropped (also when the
+/// request is cancelled).
+struct InFlight(Arc<Activity>);
+
+impl InFlight {
+    fn begin(activity: Arc<Activity>) -> Self {
+        activity.in_flight.fetch_add(1, Ordering::AcqRel);
+        Self(activity)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
