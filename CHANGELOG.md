@@ -26,7 +26,7 @@ dense node store alone reserved 97 GB).
 - `osmic-style`, `osmic-render`, `osmic-text`: typed style model with an
   expression evaluator; scene building, tessellation and label placement
   APIs replace the previous placeholders.
-- The `mlt` feature needs Rust 1.98 (`mlt-core` 0.19).
+- The `mlt` feature needs Rust 1.98 (`mlt-core` 0.28).
 - `osmic_core::OsmicError`/`OsmicResult` were removed; every crate has its
   own typed error (`osmic-render` gained `RenderError`).
 - `osmic-accel`: the error types are only exported at the crate root (the
