@@ -37,6 +37,15 @@ pub struct SceneOptions {
     pub cull: Option<[f32; 4]>,
     /// Rectangle every produced layer is clipped to by the renderer; set to
     /// a tile's bounds when composing a view from several tiles.
+    ///
+    /// Setting it also makes the tile the sole owner of the point labels
+    /// inside it: a label for a point or multipoint feature is kept only if
+    /// its anchor lies in the half-open rectangle `[x0, x1) x [y0, y1)`, so
+    /// a point in the buffer of two tiles is labelled once. Labels for
+    /// features that span tiles (polygon interior points, line midpoints,
+    /// `line-center` labels) carry the feature id
+    /// ([`LabelCandidate::feature_id`]) and are deduplicated when all tiles'
+    /// labels are placed together.
     pub clip: Option<[f32; 4]>,
 }
 
@@ -357,7 +366,23 @@ fn build_layer(
                 }
                 let anchors =
                     label_anchors(&f.geometry, style.placement, style.rotation_alignment, m);
+                let from_points =
+                    matches!(f.geometry, Geometry::Point(_) | Geometry::MultiPoint(_));
                 for anchor in anchors {
+                    // A point feature is drawn by every tile whose buffer
+                    // holds it; only the tile whose clip contains it keeps
+                    // the label (half-open, so exactly one does).
+                    if from_points
+                        && let (LabelAnchor::Point(p), Some(clip)) = (&anchor, &options.clip)
+                        && !(p[0] >= clip[0] && p[0] < clip[2] && p[1] >= clip[1] && p[1] < clip[3])
+                    {
+                        continue;
+                    }
+                    // One-per-feature anchors carry the feature id so the
+                    // placer can drop the copies from neighbouring tiles.
+                    // Line labels may repeat along a road and multipoint
+                    // parts are distinct labels.
+                    let once_per_feature = !from_points && !matches!(anchor, LabelAnchor::Line(_));
                     let in_view = match &anchor {
                         LabelAnchor::Point(p) => visible(&options.cull, std::iter::once(p), 0.0),
                         LabelAnchor::Line(line) | LabelAnchor::LineCenter(line) => {
@@ -366,7 +391,11 @@ fn build_layer(
                         _ => true,
                     };
                     if in_view {
-                        out.push(RenderFeature::Label(label_candidate(style, anchor, rank)));
+                        let mut label = label_candidate(style, anchor, rank);
+                        if let (true, Some(id)) = (once_per_feature, f.id) {
+                            label = label.with_feature_id(id);
+                        }
+                        out.push(RenderFeature::Label(label));
                     }
                 }
             }
@@ -918,6 +947,81 @@ mod tests {
         assert_eq!(label.text, "Bread & Co");
         assert!(matches!(label.anchor, LabelAnchor::Point(_)));
         assert_eq!(label.style.font_size, 10.0);
+    }
+
+    fn labels(scene: &SceneGraph) -> Vec<&LabelCandidate> {
+        scene
+            .layers
+            .iter()
+            .flat_map(|l| &l.features)
+            .filter_map(|f| match f {
+                RenderFeature::Label(l) => Some(l),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn clipped_scene_keeps_point_labels_only_inside_its_clip() {
+        let style = default_style();
+        let (tile, mut opts) = tile_options(16.0);
+        opts.zoom = 16.0;
+        let bb = tile.bbox();
+        // Exactly on the corner shared by this tile's neighbours: (256, 256).
+        let at = Geometry::Point(Point::new(
+            (bb.min_lon + bb.max_lon) / 2.0,
+            (bb.min_lat + bb.max_lat) / 2.0,
+        ));
+        let features = [feature("shop", "bakery", Some("Bread & Co"), at)];
+        // Without a clip the label is kept.
+        assert_eq!(labels(&build_scene(&style, &features, &opts)).len(), 1);
+        // The half-open rectangle excludes its far edges and includes its
+        // near ones, so exactly one of four adjoining tiles owns the point.
+        let count = |clip: [f32; 4]| {
+            let scene = build_scene(&style, &features, &opts.clone().with_clip(clip));
+            labels(&scene).len()
+        };
+        assert_eq!(count([0.0, 0.0, 256.0, 256.0]), 0);
+        assert_eq!(count([256.0, 0.0, 512.0, 256.0]), 0);
+        assert_eq!(count([0.0, 256.0, 256.0, 512.0]), 0);
+        assert_eq!(count([256.0, 256.0, 512.0, 512.0]), 1);
+        // The dot is still drawn by every tile that holds it.
+        let scene = build_scene(&style, &features, &opts.with_clip([0.0, 0.0, 256.0, 256.0]));
+        assert!(
+            scene
+                .layers
+                .iter()
+                .flat_map(|l| &l.features)
+                .any(|f| { matches!(f, RenderFeature::Circle { .. }) })
+        );
+    }
+
+    #[test]
+    fn one_per_feature_labels_carry_the_feature_id() {
+        let style = default_style();
+        let (tile, opts) = tile_options(14.0);
+        let mut park = feature("leisure", "park", Some("Central Park"), square(tile, false));
+        park.id = Some(42);
+        let mut main = feature("highway", "primary", Some("Main Street"), road(tile));
+        main.id = Some(43);
+        let bb = tile.bbox();
+        let mut town = feature(
+            "place",
+            "town",
+            Some("Springfield"),
+            Geometry::Point(Point::new(bb.min_lon, bb.min_lat)),
+        );
+        town.id = Some(44);
+        let scene = build_scene(&style, &[park, main, town], &opts);
+        let all = labels(&scene);
+        let find = |t: &str| all.iter().find(|l| l.text == t).unwrap();
+        // Polygon interior point: deduplicated across tiles.
+        assert_eq!(find("Central Park").feature_id, Some(42));
+        // Line labels repeat per tile piece by design; points are owned by
+        // one tile instead.
+        assert!(matches!(find("Main Street").anchor, LabelAnchor::Line(_)));
+        assert_eq!(find("Main Street").feature_id, None);
+        assert_eq!(find("Springfield").feature_id, None);
     }
 
     #[test]

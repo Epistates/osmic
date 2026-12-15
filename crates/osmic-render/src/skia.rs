@@ -248,14 +248,12 @@ impl SkiaBackend {
         let candidates: Vec<LabelCandidate> = labels
             .iter()
             .map(|c| {
-                LabelCandidate::new(
-                    c.text.clone(),
-                    c.anchor
-                        .map(|p| [p[0] * scale + offset[0], p[1] * scale + offset[1]]),
-                    c.style.scaled(scale),
-                )
-                .with_layer_rank(c.layer_rank)
-                .with_sort_key(c.sort_key)
+                let mut scaled = (*c).clone();
+                scaled.anchor = c
+                    .anchor
+                    .map(|p| [p[0] * scale + offset[0], p[1] * scale + offset[1]]);
+                scaled.style = c.style.scaled(scale);
+                scaled
             })
             .collect();
         let (w, h) = self.physical_size();

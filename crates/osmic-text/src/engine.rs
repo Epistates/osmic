@@ -750,6 +750,7 @@ mod tests {
             },
             layer_rank: 0,
             sort_key: 0.0,
+            feature_id: None,
         }];
         let placed =
             LabelPlacer::new(Rect::new(0.0, 0.0, 100.0, 40.0)).place(&mut engine, &candidates);
