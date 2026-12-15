@@ -268,6 +268,49 @@ fn a_file_node_store_is_scratch_space() {
 }
 
 #[test]
+fn impossible_outputs_fail_before_any_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let archive = dir.path().join("a.pmtiles");
+    // An output that is a directory, the input, or the style.
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(dir.path())
+        .arg("--force")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("is a directory"));
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&pbf)
+        .arg("--force")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the input"));
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&archive)
+        .arg("--style")
+        .arg(&archive)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the"));
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&pbf)
+        .args(["--all-tags", "--format", "csv", "--force"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the input"));
+    assert!(!archive.exists());
+    assert!(std::fs::metadata(&pbf).expect("input intact").len() > 100);
+}
+
+#[test]
 fn usage_and_runtime_errors_have_distinct_exit_codes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pbf = fixture(dir.path());

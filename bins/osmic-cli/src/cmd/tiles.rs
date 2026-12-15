@@ -123,9 +123,13 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     if !args.input.is_file() {
         bail!("input file {} does not exist", args.input.display());
     }
-    check_output(&args.output, args.force)?;
-    if let Some(style) = &args.style {
-        check_output(style, args.force)?;
+    let input = ("input", args.input.as_path());
+    match &args.style {
+        Some(style) => {
+            check_output(&args.output, args.force, &[input, ("style", style)])?;
+            check_output(style, args.force, &[input, ("output", &args.output)])?;
+        }
+        None => check_output(&args.output, args.force, &[input])?,
     }
     // The node store is only used for PBF input.
     let _store = if is_geojson(&args.input) {

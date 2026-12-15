@@ -91,7 +91,7 @@ pub fn run(args: ExtractArgs) -> anyhow::Result<()> {
             }
         },
     };
-    check_output(&args.output, args.force)?;
+    check_output(&args.output, args.force, &[("input", &args.input)])?;
     let _store = claim_node_store(&args.node_store, args.force)?;
 
     let include = args.tags.clone().unwrap_or_else(TagFilter::everything);

@@ -60,7 +60,7 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<()> {
     }
     let output = match &args.output {
         Some(o) => {
-            check_output(o, args.force)?;
+            check_output(o, args.force, &[])?;
             o.clone()
         }
         None => {

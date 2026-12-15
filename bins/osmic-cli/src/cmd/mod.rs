@@ -5,14 +5,22 @@ pub mod tiles;
 pub mod update;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use osmic_osm::NodeStorage;
 
-/// Fail early (before hours of work) if `path` exists and `force` is off,
-/// or if its directory does not exist.
-pub fn check_output(path: &Path, force: bool) -> anyhow::Result<()> {
+/// Fail early (before hours of work) if `path` cannot be written: it is a
+/// directory, it already exists and `force` is off, it is the same file as
+/// one of `others` (named for the message: the input, the style, ...), its
+/// directory does not exist, or that directory is not writable.
+pub fn check_output(path: &Path, force: bool, others: &[(&str, &Path)]) -> anyhow::Result<()> {
+    if path.is_dir() {
+        bail!("output {} is a directory", path.display());
+    }
+    if let Some((name, _)) = others.iter().find(|(_, other)| same_file(path, other)) {
+        bail!("output {} is the same file as the {name}", path.display());
+    }
     if path.exists() && !force {
         bail!(
             "{} already exists (pass --force to overwrite)",
@@ -24,7 +32,31 @@ pub fn check_output(path: &Path, force: bool) -> anyhow::Result<()> {
     if !dir.is_dir() {
         bail!("output directory {} does not exist", dir.display());
     }
+    // The writer needs a temporary file there; learn now if it cannot.
+    osmic_core::fs::temp_file_for(path)
+        .with_context(|| format!("output directory {} is not writable", dir.display()))?;
     Ok(())
+}
+
+/// Whether `a` and `b` name the same file, existing or not (through
+/// symbolic links and relative spellings).
+fn same_file(a: &Path, b: &Path) -> bool {
+    /// The absolute path with links resolved; a file that does not exist
+    /// yet is its resolved directory plus its name.
+    fn resolved(path: &Path) -> Option<PathBuf> {
+        if let Ok(p) = std::fs::canonicalize(path) {
+            return Some(p);
+        }
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        Some(std::fs::canonicalize(dir).ok()?.join(path.file_name()?))
+    }
+    match (resolved(a), resolved(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// The `--node-store file:PATH` store is scratch space, recreated on every
@@ -55,7 +87,7 @@ pub fn claim_node_store(
 
 /// Write a small file atomically (temp file + rename).
 pub fn write_file(path: &Path, bytes: &[u8], force: bool) -> anyhow::Result<()> {
-    check_output(path, force)?;
+    check_output(path, force, &[])?;
     let mut temp = osmic_core::fs::temp_file_for(path)
         .with_context(|| format!("creating a temporary file next to {}", path.display()))?;
     temp.write_all(bytes)?;
@@ -112,6 +144,54 @@ mod tests {
         assert!(write_file(&p, b"two", false).is_err());
         write_file(&p, b"two", true).expect("force");
         assert_eq!(std::fs::read(&p).expect("read"), b"two");
-        assert!(check_output(&dir.path().join("missing/x"), false).is_err());
+        assert!(check_output(&dir.path().join("missing/x"), false, &[]).is_err());
+    }
+
+    #[test]
+    fn outputs_that_cannot_work_are_refused_up_front() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("in.pbf");
+        std::fs::write(&input, b"x").expect("write");
+        let others = [("input", input.as_path())];
+        // A directory, even with --force.
+        let err = check_output(dir.path(), true, &[]).expect_err("directory");
+        assert!(err.to_string().contains("is a directory"), "{err}");
+        // The input itself, even with --force (it would destroy it) and
+        // through a different spelling of the path.
+        let err = check_output(&input, true, &others).expect_err("input");
+        assert!(err.to_string().contains("same file as the input"), "{err}");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let indirect = dir.path().join("./sub/../in.pbf");
+        assert!(check_output(&indirect, true, &others).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.pbf");
+            std::os::unix::fs::symlink(&input, &link).expect("symlink");
+            assert!(check_output(&link, true, &others).is_err(), "symlink");
+        }
+        // Two outputs that do not exist yet can still collide.
+        let new = dir.path().join("sub/../new.csv");
+        let others = [("style", dir.path().join("new.csv"))];
+        let others: Vec<_> = others.iter().map(|(n, p)| (*n, p.as_path())).collect();
+        assert!(check_output(&new, false, &others).is_err());
+        // Another path is fine.
+        check_output(&dir.path().join("other.csv"), false, &others).expect("fine");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_output_directory_is_refused_up_front() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).expect("mkdir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let result = check_output(&locked.join("out.csv"), false, &[]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // root ignores permissions.
+        if std::fs::write(locked.join("probe"), b"").is_err() {
+            let err = result.expect_err("read-only directory");
+            assert!(err.to_string().contains("not writable"), "{err}");
+        }
     }
 }
