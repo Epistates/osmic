@@ -20,7 +20,9 @@ pub struct InspectArgs {
     /// Node location storage: sparse, dense[:MAX_ID] or file:PATH[:MAX_ID]
     /// (a memory-mapped file instead of RAM, recreated on every run and
     /// deleted afterwards). End a PATH that itself ends in :DIGITS with a
-    /// colon, e.g. file:/mnt/a:2024:
+    /// colon, e.g. file:/mnt/a:2024: Keep free disk for the whole file
+    /// (8 bytes per id): a full disk crashes the run (SIGBUS) instead of
+    /// failing cleanly.
     #[arg(long, default_value = "sparse", value_parser = parse_node_store)]
     pub node_store: NodeStorage,
 

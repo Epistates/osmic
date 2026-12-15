@@ -50,7 +50,8 @@ pub struct App {
     resources: Resources,
     events: EventBus,
     plugins: Vec<Registered>,
-    /// Plugins `plugins[..built]` have been built successfully.
+    /// Plugins `plugins[..built]` have had `build` called (the last may have
+    /// failed); all of them are cleaned up.
     built: usize,
     state: State,
     runner: Option<Runner>,
@@ -192,8 +193,8 @@ impl App {
 
     /// Build and finish every plugin (see [`Plugin`]). Idempotent.
     ///
-    /// If building fails, or a hook panics, the plugins built so far are
-    /// cleaned up and the app can no longer be used. Once the app is built, a later call only
+    /// If building fails, or a hook panics, the plugins built so far (and the
+    /// one whose `build` failed) are cleaned up and the app can no longer be used. Once the app is built, a later call only
     /// reports a plugin added since then
     /// ([`AppError::AddedAfterBuild`]); the built app stays usable.
     ///
@@ -219,6 +220,11 @@ impl App {
         match built {
             Ok(result) => result,
             Err(panic) => {
+                // A panic in `build` counts the plugin as built, as an
+                // error from it does.
+                if self.state == State::Building && self.built < self.plugins.len() {
+                    self.built += 1;
+                }
                 self.cleanup_plugins();
                 std::panic::resume_unwind(panic)
             }
@@ -231,10 +237,12 @@ impl App {
         while self.built < self.plugins.len() {
             let plugin = Arc::clone(&self.plugins[self.built].plugin);
             debug!(plugin = plugin.name(), "Building plugin");
-            plugin
-                .build(self)
-                .map_err(|source| self.abort(Phase::Build, &*plugin, source))?;
+            let result = plugin.build(self);
+            // Count the plugin even when it failed, so it is cleaned up
+            // like one whose `finish` fails: it may hold what it acquired
+            // before the error.
             self.built += 1;
+            result.map_err(|source| self.abort(Phase::Build, &*plugin, source))?;
         }
         self.state = State::Finishing;
         for i in 0..self.plugins.len() {
@@ -447,6 +455,26 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_build_cleans_up_the_panicking_plugin_too() {
+        struct Noisy(Log);
+        impl Plugin for Noisy {
+            fn build(&self, _app: &mut App) -> Result<(), BoxError> {
+                panic!("build exploded");
+            }
+            fn cleanup(&self, _app: &mut App) {
+                self.0.push("cleanup noisy");
+            }
+        }
+        let log = Log::default();
+        let mut app = App::new();
+        app.add_plugin(Probe::<1>::new(&log))
+            .add_plugin(Noisy(log.clone()));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.build()));
+        assert!(caught.is_err());
+        assert_eq!(log.take(), ["build 1", "cleanup noisy", "cleanup 1"]);
+    }
+
+    #[test]
     fn lifecycle_order_and_single_cleanup() {
         let log = Log::default();
         let mut app = App::new();
@@ -512,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn build_failure_cleans_up_what_was_built() {
+    fn build_failure_cleans_up_everything_including_the_failing_plugin() {
         let log = Log::default();
         let mut app = App::new();
         app.add_plugin(Probe::<1>::new(&log))
@@ -527,7 +555,11 @@ mod tests {
             }
         ));
         assert_eq!(err.to_string(), "plugin Probe failed during build: boom");
-        assert_eq!(log.take(), ["build 1", "build 2", "cleanup 1"]);
+        assert_eq!(
+            log.take(),
+            ["build 1", "build 2", "cleanup 2", "cleanup 1"],
+            "the failing plugin is cleaned up too, first"
+        );
         assert!(matches!(app.build(), Err(AppError::CleanedUp)));
         drop(app);
         assert!(log.take().is_empty(), "cleanup runs once");
@@ -703,7 +735,11 @@ mod tests {
             "App::run was called from a plugin's build or finish hook"
         );
         drop(app);
-        assert_eq!(log.take(), ["build 1", "build reenter", "cleanup 1"]);
+        assert_eq!(
+            log.take(),
+            ["build 1", "build reenter", "cleanup reenter", "cleanup 1"],
+            "the plugin whose build failed is cleaned up too"
+        );
     }
 
     #[test]

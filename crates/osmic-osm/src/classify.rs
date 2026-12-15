@@ -86,13 +86,24 @@ pub struct KeyValues<'a>([Option<&'a str>; KEY_COUNT]);
 
 impl<'a> KeyValues<'a> {
     /// Scan tags once. Empty values are treated as absent.
+    ///
+    /// If a key occurs more than once the first occurrence wins, matching
+    /// [`Tags::get`](crate::Tags::get) and libosmium's `TagList::get_value_by_key`,
+    /// so an element is classified by the value it displays. A later
+    /// duplicate never replaces an earlier one, even an empty one.
     pub fn scan(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         let mut v = Self::default();
+        let mut seen = 0u32;
         for (k, val) in tags {
-            if let Some(slot) = key_slot(k)
-                && !val.is_empty()
-            {
-                v.0[slot as usize] = Some(val);
+            if let Some(slot) = key_slot(k) {
+                let bit = 1u32 << (slot as u32);
+                if seen & bit != 0 {
+                    continue;
+                }
+                seen |= bit;
+                if !val.is_empty() {
+                    v.0[slot as usize] = Some(val);
+                }
             }
         }
         v
@@ -246,6 +257,14 @@ pub fn closed_way_is_area(c: &Classified<'_>, area_tag: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_takes_the_first_duplicate_like_tags_get() {
+        let kv = KeyValues::scan([("highway", "primary"), ("highway", "path")]);
+        assert_eq!(kv.get(K::Highway), Some("primary"));
+        let kv = KeyValues::scan([("area", ""), ("area", "yes")]);
+        assert_eq!(kv.area(), None);
+    }
 
     fn kinds(tags: &[(&str, &str)]) -> Vec<FeatureKind> {
         let kv = KeyValues::scan(tags.iter().copied());
