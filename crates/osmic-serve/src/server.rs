@@ -87,6 +87,7 @@ impl TileServer {
             viewer_csp,
             public_url: validated.public_url.clone(),
             draining: AtomicBool::new(false),
+            inflations: Semaphore::new(handlers::max_concurrent_inflations()),
         });
         let routes = build_routes(Arc::clone(&state));
         let router = apply_resource_controls(routes.clone(), &config, &validated);

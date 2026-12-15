@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use pmtiles::{Compression, TileCoord};
+use tokio::sync::Semaphore;
 use twox_hash::XxHash3_64;
 
 use osmic_tiles::reader::{DecompressError, MAX_DECOMPRESSED_TILE, decompress_tile};
@@ -24,8 +25,12 @@ use crate::http::{
     NO_STORE, SHORT_CACHE, accepts_encoding, if_none_match_hits, is_valid_authority,
 };
 
-/// Tiles at least this large are inflated on the blocking pool.
-const BLOCKING_DECOMPRESS_THRESHOLD: usize = 64 * 1024;
+/// Inflations running at once, at most. Each can reach
+/// [`MAX_DECOMPRESSED_TILE`] bytes of memory, so the blocking pool's own
+/// limit (hundreds of threads) is far too generous.
+pub(crate) fn max_concurrent_inflations() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().max(2))
+}
 
 pub(crate) struct AppState {
     pub archive: Archive,
@@ -35,6 +40,8 @@ pub(crate) struct AppState {
     pub public_url: Option<String>,
     /// Set once shutdown begins so `/readyz` fails and load balancers drain us.
     pub draining: AtomicBool,
+    /// Bounds concurrent gzip inflations (see [`max_concurrent_inflations`]).
+    pub inflations: Semaphore,
 }
 
 /// Failure of a single request. Always rendered with `Cache-Control: no-store`.
@@ -157,7 +164,7 @@ pub(crate) async fn get_tile(
             out.insert(header::CONTENT_ENCODING, HeaderValue::from_static(enc));
             raw
         }
-        Representation::Decompress => gunzip(raw).await?,
+        Representation::Decompress => gunzip(raw, &state.inflations).await?,
     };
     Ok((StatusCode::OK, out, body).into_response())
 }
@@ -194,25 +201,44 @@ fn choose_representation(
     }
 }
 
-async fn gunzip(raw: Bytes) -> Result<Bytes, ApiError> {
-    fn inflate(raw: &[u8]) -> Result<Bytes, DecompressError> {
-        decompress_tile(raw, Compression::Gzip, MAX_DECOMPRESSED_TILE)
+/// Inflate a gzip tile on the blocking pool, at most
+/// [`max_concurrent_inflations`] at a time.
+///
+/// Always off the async workers: the compressed size says nothing about the
+/// output, since a few hundred bytes can inflate to the
+/// [`MAX_DECOMPRESSED_TILE`] cap. The hand-off costs microseconds, small
+/// next to inflating even a few KiB, and this path only serves clients that
+/// do not accept gzip.
+async fn gunzip(raw: Bytes, permits: &Semaphore) -> Result<Bytes, ApiError> {
+    run_inflate(permits, move || {
+        decompress_tile(&raw, Compression::Gzip, MAX_DECOMPRESSED_TILE)
             .map(|tile| Bytes::from(tile.into_owned()))
-    }
-    let result = if raw.len() >= BLOCKING_DECOMPRESS_THRESHOLD {
-        tokio::task::spawn_blocking(move || inflate(&raw))
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "decompression task failed");
-                ApiError::Internal
-            })?
-    } else {
-        inflate(&raw)
-    };
-    result.map_err(|e| {
+    })
+    .await
+    .map_err(|e| {
         tracing::error!(error = %e, "failed to gunzip tile");
         ApiError::Internal
     })
+}
+
+/// Run `inflate` on the blocking pool once a permit is free.
+async fn run_inflate<T, F>(permits: &Semaphore, inflate: F) -> Result<T, DecompressError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, DecompressError> + Send + 'static,
+{
+    let _permit = permits.acquire().await.map_err(|e| {
+        tracing::error!(error = %e, "inflation limiter closed");
+        DecompressError::Corrupt(std::io::Error::other("server shutting down"))
+    })?;
+    tokio::task::spawn_blocking(inflate)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!(error = %e, "decompression task failed");
+            Err(DecompressError::Corrupt(std::io::Error::other(
+                "decompression task failed",
+            )))
+        })
 }
 
 /// Static JSON-ish response with the short cache policy.
@@ -324,4 +350,37 @@ pub(crate) async fn readyz(State(state): State<std::sync::Arc<AppState>>) -> Res
         (StatusCode::OK, "ready")
     };
     (status, [(header::CACHE_CONTROL, NO_STORE)], body).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn small_gzip_tiles_are_not_inflated_on_the_async_worker() {
+        let worker = std::thread::current().id();
+        let permits = Semaphore::new(1);
+        let ran_on = run_inflate(&permits, || Ok(std::thread::current().id()))
+            .await
+            .expect("ran");
+        assert_ne!(ran_on, worker);
+        assert_eq!(permits.available_permits(), 1, "permit released");
+    }
+
+    #[tokio::test]
+    async fn gunzip_round_trips_and_rejects_garbage() {
+        use std::io::Write;
+        let permits = Semaphore::new(1);
+        let gz = |data: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(data).expect("write");
+            Bytes::from(e.finish().expect("finish"))
+        };
+        assert_eq!(gunzip(gz(b"tile"), &permits).await.expect("ok"), "tile");
+        assert!(
+            gunzip(Bytes::from_static(b"not gzip"), &permits)
+                .await
+                .is_err()
+        );
+    }
 }
