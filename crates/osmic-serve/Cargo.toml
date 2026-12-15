@@ -16,7 +16,7 @@ osmic-app = { workspace = true }
 osmic-style = { workspace = true }
 osmic-tiles = { workspace = true, features = ["reader"] }
 axum = { workspace = true }
-tower = { workspace = true, features = ["limit", "load-shed"] }
+tower = { workspace = true, features = ["limit", "load-shed", "util"] }
 tower-http = { workspace = true, features = ["compression-gzip", "cors", "timeout", "trace"] }
 tokio = { workspace = true }
 hyper-util = { workspace = true }

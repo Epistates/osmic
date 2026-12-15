@@ -363,6 +363,7 @@ pub fn decode_layers(data: &[u8]) -> Result<Vec<TileLayer>, DecodeError> {
 
 /// A layer's attribute dictionaries, in encoded order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerTables {
     /// The layer name.
     pub name: String,

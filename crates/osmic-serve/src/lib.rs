@@ -47,9 +47,10 @@
 //!
 //! Built in:
 //!
-//! * per connection: a cap on open connections, a header read timeout
-//!   (which also bounds idle keep-alive connections) and HTTP/1.1 or
-//!   HTTP/2;
+//! * per connection: a cap on open connections, a header read timeout, an
+//!   idle timeout that closes connections with no request in flight (HTTP/1.1
+//!   and HTTP/2 alike), HTTP/2 keep-alive pings that drop clients that stop
+//!   answering, and HTTP/1.1 or HTTP/2;
 //! * per request: a timeout (`408`) and a concurrency limit with load
 //!   shedding (`503` + `Retry-After`);
 //! * shutdown on SIGINT/SIGTERM: `/readyz` fails at once, the server keeps

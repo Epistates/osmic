@@ -52,6 +52,16 @@ pub struct TileServerConfig {
     /// Time a client has to send a request's headers, also while an idle
     /// keep-alive connection waits for its next request.
     pub header_read_timeout: Duration,
+    /// Longest an open connection may sit with no request in flight before
+    /// the server closes it. Frees connection slots held by idle clients
+    /// (including HTTP/2 clients that answer keep-alive pings).
+    pub idle_timeout: Duration,
+    /// How often an HTTP/2 connection is pinged to check the client is
+    /// still there.
+    pub http2_keep_alive_interval: Duration,
+    /// How long an HTTP/2 client has to answer a ping before the connection
+    /// is closed.
+    pub http2_keep_alive_timeout: Duration,
     /// After a shutdown signal, keep serving this long with `/readyz`
     /// failing so load balancers stop routing here before connections close
     /// (5–10 s behind Kubernetes Services; 0 to stop accepting at once).
@@ -75,6 +85,9 @@ impl Default for TileServerConfig {
             max_concurrency: 1024,
             max_connections: 4096,
             header_read_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(60),
+            http2_keep_alive_interval: Duration::from_secs(30),
+            http2_keep_alive_timeout: Duration::from_secs(20),
             drain_delay: Duration::ZERO,
             drain_timeout: Duration::from_secs(30),
             directory_cache: osmic_tiles::reader::DEFAULT_DIRECTORY_CACHE,
@@ -160,6 +173,22 @@ impl TileServerConfig {
         self
     }
 
+    /// Set how long a connection may idle with no request in flight.
+    #[must_use]
+    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self
+    }
+
+    /// Set the HTTP/2 keep-alive ping interval and how long a client has to
+    /// answer a ping.
+    #[must_use]
+    pub fn http2_keep_alive(mut self, interval: Duration, timeout: Duration) -> Self {
+        self.http2_keep_alive_interval = interval;
+        self.http2_keep_alive_timeout = timeout;
+        self
+    }
+
     /// Set how long to keep serving, with `/readyz` failing, after a
     /// shutdown signal.
     #[must_use]
@@ -196,6 +225,21 @@ impl TileServerConfig {
         }
         if self.header_read_timeout.is_zero() {
             return Err(invalid("header_read_timeout", "must be greater than zero"));
+        }
+        if self.idle_timeout.is_zero() {
+            return Err(invalid("idle_timeout", "must be greater than zero"));
+        }
+        if self.http2_keep_alive_interval.is_zero() {
+            return Err(invalid(
+                "http2_keep_alive_interval",
+                "must be greater than zero",
+            ));
+        }
+        if self.http2_keep_alive_timeout.is_zero() {
+            return Err(invalid(
+                "http2_keep_alive_timeout",
+                "must be greater than zero",
+            ));
         }
         if self.drain_timeout.is_zero() {
             return Err(invalid("drain_timeout", "must be greater than zero"));
@@ -344,6 +388,18 @@ mod tests {
             (
                 TileServerConfig::new("x").header_read_timeout(Duration::ZERO),
                 "header_read_timeout",
+            ),
+            (
+                TileServerConfig::new("x").idle_timeout(Duration::ZERO),
+                "idle_timeout",
+            ),
+            (
+                TileServerConfig::new("x").http2_keep_alive(Duration::ZERO, Duration::from_secs(1)),
+                "http2_keep_alive_interval",
+            ),
+            (
+                TileServerConfig::new("x").http2_keep_alive(Duration::from_secs(1), Duration::ZERO),
+                "http2_keep_alive_timeout",
             ),
             (
                 TileServerConfig::new("x").drain_timeout(Duration::ZERO),

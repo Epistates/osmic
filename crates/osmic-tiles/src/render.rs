@@ -27,6 +27,7 @@ use osmic_core::simplify::rdp;
 use osmic_core::{Geometry, TileCoord, Zoom};
 use osmic_osm::{Feature, Layer, TagStore};
 
+use crate::error::TileError;
 use crate::model::{GeomType, TileFeature, ring_area2};
 
 /// Which attributes are written into tiles.
@@ -68,6 +69,45 @@ pub struct RenderConfig {
     pub attributes: AttributeMode,
 }
 
+impl RenderConfig {
+    /// Check the settings are usable: an ordered zoom range within
+    /// [`Zoom::MAX`], an extent of `1..=65536`, and finite, non-negative
+    /// pixel tolerances with a buffer of at most half a tile.
+    pub fn validate(&self) -> Result<(), TileError> {
+        let bad = |m: String| Err(TileError::Config(m));
+        if self.min_zoom > self.max_zoom {
+            return bad(format!(
+                "min zoom {} exceeds max zoom {}",
+                self.min_zoom, self.max_zoom
+            ));
+        }
+        if self.max_zoom > Zoom::MAX.get() {
+            return bad(format!(
+                "max zoom {} exceeds {}",
+                self.max_zoom,
+                Zoom::MAX.get()
+            ));
+        }
+        if self.extent == 0 || self.extent > 1 << 16 {
+            return bad(format!("extent {} must be in 1..=65536", self.extent));
+        }
+        for (name, v) in [
+            ("buffer", self.buffer_px),
+            ("simplify tolerance", self.simplify_px),
+            ("max-zoom simplify tolerance", self.simplify_px_max_zoom),
+            ("minimum feature size", self.min_size_px),
+        ] {
+            if !v.is_finite() || v < 0.0 {
+                return bad(format!("{name} must be a non-negative number, got {v}"));
+            }
+        }
+        if self.buffer_px > 128.0 {
+            return bad(format!("buffer {} px exceeds half a tile", self.buffer_px));
+        }
+        Ok(())
+    }
+}
+
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
@@ -88,6 +128,7 @@ impl Default for RenderConfig {
 /// Every piece of a feature borrows the same attribute list, so a caller can
 /// process the attributes once per feature instead of once per tile.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct RenderedFeature<'a> {
     /// The tile this piece belongs to.
     pub tile: TileCoord,
@@ -321,8 +362,13 @@ pub struct Renderer<'a> {
 
 impl<'a> Renderer<'a> {
     /// A renderer for features whose tags were interned in `tag_store`.
-    pub fn new(config: &'a RenderConfig, tag_store: &'a TagStore) -> Self {
-        Self { config, tag_store }
+    ///
+    /// # Errors
+    ///
+    /// [`TileError::Config`] if `config` fails [`RenderConfig::validate`].
+    pub fn new(config: &'a RenderConfig, tag_store: &'a TagStore) -> Result<Self, TileError> {
+        config.validate()?;
+        Ok(Self { config, tag_store })
     }
 
     /// Attributes for `feature`: `class` (the raw OSM value of its layer's
@@ -361,7 +407,8 @@ impl<'a> Renderer<'a> {
     pub fn render(&self, feature: &Feature, emit: &mut dyn FnMut(RenderedFeature<'_>)) {
         let cfg = self.config;
         let zmin = cfg.min_zoom.max(feature.kind.min_zoom());
-        if zmin > cfg.max_zoom || cfg.max_zoom > Zoom::MAX.get() {
+        // `cfg` was validated in `new`: the zoom range is ordered and in range.
+        if zmin > cfg.max_zoom {
             return;
         }
         let layer = feature.kind.layer();
@@ -627,13 +674,36 @@ mod tests {
 
     fn render_all(cfg: &RenderConfig, store: &TagStore, f: &Feature) -> Vec<Piece> {
         let mut out = Vec::new();
-        Renderer::new(cfg, store).render(f, &mut |r| {
-            out.push(Piece {
-                tile: r.tile,
-                feature: r.into_tile_feature(),
+        Renderer::new(cfg, store)
+            .expect("valid config")
+            .render(f, &mut |r| {
+                out.push(Piece {
+                    tile: r.tile,
+                    feature: r.into_tile_feature(),
+                });
             });
-        });
         out
+    }
+
+    #[test]
+    fn renderer_rejects_invalid_configs() {
+        let store = TagStore::new();
+        for cfg in [
+            RenderConfig {
+                max_zoom: 23,
+                ..Default::default()
+            },
+            RenderConfig {
+                min_zoom: 9,
+                max_zoom: 3,
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                Renderer::new(&cfg, &store),
+                Err(TileError::Config(_))
+            ));
+        }
     }
 
     #[test]
@@ -891,7 +961,9 @@ mod tests {
             geometry: Geometry::Point(Point::new(0.0, 0.0)),
             tags: Tags::new(),
         };
-        let attrs = Renderer::new(&RenderConfig::default(), &store).attributes(&f);
+        let attrs = Renderer::new(&RenderConfig::default(), &store)
+            .expect("valid config")
+            .attributes(&f);
         assert_eq!(attrs, [("class".to_string(), "bank".to_string())]);
     }
 }

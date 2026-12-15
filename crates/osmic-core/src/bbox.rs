@@ -57,6 +57,26 @@ impl BBox {
         }
     }
 
+    /// This box limited to the Web Mercator world ([`BBox::world`]), or
+    /// `None` if it is empty, not finite, or has no extent inside the world.
+    /// Each edge is clamped on its own, so the result stays ordered: data
+    /// lying wholly beyond the latitude limit collapses onto that limit.
+    pub fn clamped_to_world(&self) -> Option<BBox> {
+        let world = Self::world();
+        let finite = [self.min_lon, self.min_lat, self.max_lon, self.max_lat]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || !self.is_valid() {
+            return None;
+        }
+        Some(BBox::new(
+            self.min_lon.clamp(world.min_lon, world.max_lon),
+            self.min_lat.clamp(world.min_lat, world.max_lat),
+            self.max_lon.clamp(world.min_lon, world.max_lon),
+            self.max_lat.clamp(world.min_lat, world.max_lat),
+        ))
+    }
+
     /// Expand this bbox to include the given point.
     pub fn expand(&mut self, lon: f64, lat: f64) {
         self.min_lon = self.min_lon.min(lon);
@@ -157,6 +177,20 @@ impl From<geo_types::Rect<f64>> for BBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamped_to_world_stays_ordered() {
+        let beyond = BBox::new(10.0, -90.0, 20.0, -90.0)
+            .clamped_to_world()
+            .expect("valid");
+        assert!(beyond.is_valid());
+        assert_eq!(beyond.min_lat, -crate::mercator::MAX_LATITUDE);
+        assert!(beyond.center().lat.is_finite());
+        assert_eq!(BBox::empty().clamped_to_world(), None);
+        assert_eq!(BBox::new(f64::NAN, 0.0, 1.0, 1.0).clamped_to_world(), None);
+        let inside = BBox::new(-1.0, -2.0, 3.0, 4.0);
+        assert_eq!(inside.clamped_to_world(), Some(inside));
+    }
 
     #[test]
     fn empty_is_not_valid() {
