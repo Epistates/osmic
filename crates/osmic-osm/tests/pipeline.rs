@@ -386,3 +386,75 @@ fn locations_on_ways_with_missing_nodes_follow_the_incomplete_policy() {
         data.bbox
     );
 }
+
+/// Writes `rounds` blocks of the same `ids` nodes, round `r` at
+/// `(r, r)`, so the last round must win for every id.
+fn write_duplicate_nodes(path: &Path, ids: std::ops::Range<i64>, rounds: i32) {
+    let opts = PbfWriterOptions::new();
+    let mut w =
+        PbfWriter::new(std::fs::File::create(path).expect("create"), &opts).expect("header");
+    for r in 0..rounds {
+        for id in ids.clone() {
+            w.write_node(id, fc(r, r), &[]).expect("node");
+        }
+    }
+    w.finish().expect("finish");
+}
+
+#[test]
+fn duplicate_node_ids_resolve_to_the_last_block_in_every_store() {
+    use osmic_core::NodeLocationStore;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("dups.osm.pbf");
+    // 8_000 nodes per block, 60 blocks; one id per block boundary too.
+    let ids = 1..8_001;
+    let rounds = 60;
+    write_duplicate_nodes(&path, ids.clone(), rounds);
+    for attempt in 0..5 {
+        for storage in [
+            NodeStorage::Sparse,
+            NodeStorage::DenseMemory {
+                max_node_id: 10_000,
+            },
+        ] {
+            let scan = osmic_osm::scan_nodes(&path, &storage, &|_| false).expect("scan");
+            let index = scan.index.expect("index");
+            for id in ids.clone() {
+                assert_eq!(
+                    index.get(id),
+                    Some(fc(rounds - 1, rounds - 1)),
+                    "id {id}, attempt {attempt}, {storage:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn negative_node_ids_need_a_sparse_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("neg.osm.pbf");
+    let mut w = PbfWriter::new(
+        std::fs::File::create(&path).expect("create"),
+        &PbfWriterOptions::new(),
+    )
+    .expect("header");
+    w.write_node(-5, fc(1, 1), &[]).expect("node");
+    w.write_node(5, fc(2, 2), &[]).expect("node");
+    w.finish().expect("finish");
+
+    let sparse = osmic_osm::scan_nodes(&path, &NodeStorage::Sparse, &|_| false).expect("sparse");
+    assert!(sparse.index.is_some());
+    let err = osmic_osm::scan_nodes(
+        &path,
+        &NodeStorage::DenseMemory { max_node_id: 100 },
+        &|_| false,
+    )
+    .err()
+    .expect("dense must refuse");
+    assert!(
+        matches!(err, OsmError::NegativeNodeId { id: -5 }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("--node-store sparse"), "{err}");
+}

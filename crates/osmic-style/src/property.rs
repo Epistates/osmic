@@ -9,10 +9,20 @@ use crate::error::StyleError;
 use crate::expr::{Expr, is_expression};
 use crate::value::{EvalContext, Value, ValueRef, number_json};
 
+mod sealed {
+    pub trait Sealed {}
+}
+
 /// A Rust type a style property can hold.
-pub trait PropertyValue: Sized + Clone + PartialEq + std::fmt::Debug {
+///
+/// Sealed: it is implemented for the types the style spec defines
+/// properties of, and cannot be implemented outside this crate.
+pub trait PropertyValue: sealed::Sealed + Sized + Clone + PartialEq + std::fmt::Debug {
     /// Name used in error messages.
     const TYPE_NAME: &'static str;
+
+    /// Whether values blend between zoom stops (numbers and colors); otherwise a legacy zoom function steps between them.
+    const INTERPOLATABLE: bool = false;
 
     /// Read the constant (non-expression) JSON form.
     fn from_json(json: &Json) -> Result<Self, String>;
@@ -44,6 +54,10 @@ impl<T: PropertyValue> Property<T> {
     pub fn parse(json: &Json, path: &str) -> Result<Self, StyleError> {
         if is_expression(json) {
             let mut expr = Expr::parse_at(json, path)?;
+            T::prepare(&mut expr).map_err(|m| StyleError::invalid(path, m))?;
+            Ok(Self::Expr(expr))
+        } else if let Some(expr_json) = legacy_zoom_function::<T>(json, path)? {
+            let mut expr = Expr::parse_at(&expr_json, path)?;
             T::prepare(&mut expr).map_err(|m| StyleError::invalid(path, m))?;
             Ok(Self::Expr(expr))
         } else {
@@ -84,6 +98,98 @@ impl<T: PropertyValue> Property<T> {
     }
 }
 
+/// Convert a legacy (pre-expression) zoom function such as
+/// `{"base": 1.4, "stops": [[10, 1], [20, 5]]}` to the equivalent
+/// `interpolate` (numbers and colors: exponential, `base`
+/// defaulting to 1) or `step` (everything else: "interval") expression.
+///
+/// `Ok(None)` if `json` is not a function object. Property, categorical,
+/// identity and composite functions, and non-RGB color spaces, are
+/// reported as unsupported.
+fn legacy_zoom_function<T: PropertyValue>(
+    json: &Json,
+    path: &str,
+) -> Result<Option<Json>, StyleError> {
+    const KEYS: [&str; 6] = ["stops", "base", "property", "type", "default", "colorSpace"];
+    let Some(obj) = json
+        .as_object()
+        .filter(|o| KEYS.iter().any(|k| o.contains_key(*k)))
+    else {
+        return Ok(None);
+    };
+    let unsupported = |what: &str| StyleError::unsupported(path, "legacy function", what);
+    if obj.contains_key("property") {
+        return Err(unsupported("property function"));
+    }
+    if obj.contains_key("colorSpace") {
+        return Err(unsupported("function color space"));
+    }
+    let kind = match obj.get("type").map(|t| t.as_str()) {
+        None => None,
+        Some(Some(t @ ("exponential" | "interval"))) => Some(t),
+        Some(Some(t @ ("categorical" | "identity"))) => {
+            return Err(unsupported(&format!("{t} function")));
+        }
+        Some(_) => return Err(StyleError::invalid(path, "unknown function type")),
+    };
+    let stops = obj
+        .get("stops")
+        .and_then(Json::as_array)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| StyleError::invalid(path, "a function needs a non-empty `stops` array"))?;
+    let mut pairs = Vec::with_capacity(stops.len());
+    for stop in stops {
+        match stop.as_array().map(Vec::as_slice) {
+            Some([z, out]) if z.is_number() => pairs.push((z, out)),
+            Some([z, _]) if z.is_object() => return Err(unsupported("composite function")),
+            _ => {
+                return Err(StyleError::invalid(path, "each stop must be [zoom, value]"));
+            }
+        }
+    }
+    // Array outputs are literals, not expressions.
+    let out = |v: &Json| match v {
+        Json::Array(_) => Json::Array(vec!["literal".into(), v.clone()]),
+        other => other.clone(),
+    };
+    let exponential = match kind {
+        Some("exponential") if !T::INTERPOLATABLE => {
+            return Err(StyleError::invalid(
+                path,
+                format!("{} values cannot be interpolated", T::TYPE_NAME),
+            ));
+        }
+        Some(k) => k == "exponential",
+        None => T::INTERPOLATABLE,
+    };
+    let zoom = Json::Array(vec!["zoom".into()]);
+    let mut expr: Vec<Json> = Vec::with_capacity(2 * pairs.len() + 3);
+    if exponential {
+        let base = match obj.get("base") {
+            None => 1.0,
+            Some(b) => b
+                .as_f64()
+                .ok_or_else(|| StyleError::invalid(path, "`base` must be a number"))?,
+        };
+        let curve = if base == 1.0 {
+            Json::Array(vec!["linear".into()])
+        } else {
+            Json::Array(vec!["exponential".into(), number_json(base)])
+        };
+        expr.extend(["interpolate".into(), curve, zoom]);
+        for (z, v) in pairs {
+            expr.extend([z.clone(), out(v)]);
+        }
+    } else {
+        // The first stop's value also applies below its zoom.
+        expr.extend(["step".into(), zoom, out(pairs[0].1)]);
+        for (z, v) in &pairs[1..] {
+            expr.extend([(*z).clone(), out(v)]);
+        }
+    }
+    Ok(Some(Json::Array(expr)))
+}
+
 /// Evaluate an optional property, falling back to `default` when unset.
 pub(crate) fn eval_or<T: PropertyValue>(
     p: &Option<Property<T>>,
@@ -96,7 +202,10 @@ pub(crate) fn eval_or<T: PropertyValue>(
     }
 }
 
+impl sealed::Sealed for f64 {}
+
 impl PropertyValue for f64 {
+    const INTERPOLATABLE: bool = true;
     const TYPE_NAME: &'static str = "number";
 
     fn from_json(json: &Json) -> Result<Self, String> {
@@ -117,6 +226,8 @@ impl PropertyValue for f64 {
     }
 }
 
+impl sealed::Sealed for bool {}
+
 impl PropertyValue for bool {
     const TYPE_NAME: &'static str = "boolean";
 
@@ -135,6 +246,8 @@ impl PropertyValue for bool {
         }
     }
 }
+
+impl sealed::Sealed for String {}
 
 impl PropertyValue for String {
     const TYPE_NAME: &'static str = "string";
@@ -157,7 +270,10 @@ impl PropertyValue for String {
     }
 }
 
+impl sealed::Sealed for Color {}
+
 impl PropertyValue for Color {
+    const INTERPOLATABLE: bool = true;
     const TYPE_NAME: &'static str = "color";
 
     fn from_json(json: &Json) -> Result<Self, String> {
@@ -186,6 +302,8 @@ impl PropertyValue for Color {
         })
     }
 }
+
+impl sealed::Sealed for Vec<f64> {}
 
 impl PropertyValue for Vec<f64> {
     const TYPE_NAME: &'static str = "array of numbers";
@@ -218,6 +336,8 @@ impl PropertyValue for Vec<f64> {
 
 /// A list of strings (`text-font`). Shared, so evaluating a constant
 /// property is a reference-count increment rather than a deep copy.
+impl sealed::Sealed for Arc<[String]> {}
+
 impl PropertyValue for Arc<[String]> {
     const TYPE_NAME: &'static str = "array of strings";
 
@@ -271,6 +391,8 @@ macro_rules! string_enum {
                 match s { $($text => Some(Self::$variant),)+ _ => None }
             }
         }
+
+        impl sealed::Sealed for $name {}
 
         impl PropertyValue for $name {
             const TYPE_NAME: &'static str = stringify!($name);
@@ -425,6 +547,57 @@ mod tests {
         let p = Property::<f64>::parse(&json!(["zoom"]), "p").unwrap();
         assert!(matches!(p, Property::Expr(_)));
         assert!(Property::<f64>::parse(&json!("x"), "p").is_err());
+    }
+
+    #[test]
+    fn legacy_zoom_functions_become_interpolate_and_step() {
+        let at = |z| EvalContext::at_zoom(z);
+        let p = Property::<f64>::parse(&json!({"stops": [[10, 1], [20, 5]]}), "p").unwrap();
+        assert_eq!(p.evaluate(&at(15.0), &0.0), 3.0);
+        assert_eq!(p.evaluate(&at(5.0), &0.0), 1.0);
+        assert_eq!(p.evaluate(&at(25.0), &0.0), 5.0);
+        let p =
+            Property::<f64>::parse(&json!({"base": 2, "stops": [[10, 0], [11, 8]]}), "p").unwrap();
+        let exp = p.evaluate(&at(10.5), &-1.0);
+        assert!((exp - 8.0 * (2f64.sqrt() - 1.0)).abs() < 1e-9, "{exp}");
+        let p = Property::<Color>::parse(&json!({"stops": [[0, "#000000"], [10, "#ffffff"]]}), "p")
+            .unwrap();
+        assert_eq!(p.evaluate(&at(10.0), &Color::BLACK).to_rgba8(), [255; 4]);
+        let p = Property::<Vec<f64>>::parse(&json!({"stops": [[0, [1, 2]], [10, [3, 4]]]}), "p")
+            .unwrap();
+        // Arrays, enums and strings step ("interval").
+        assert_eq!(p.evaluate(&at(5.0), &vec![]), vec![1.0, 2.0]);
+        assert_eq!(p.evaluate(&at(10.0), &vec![]), vec![3.0, 4.0]);
+        let p = Property::<LineCap>::parse(&json!({"stops": [[0, "butt"], [10, "round"]]}), "p")
+            .unwrap();
+        assert_eq!(p.evaluate(&at(9.9), &LineCap::Square), LineCap::Butt);
+        assert_eq!(p.evaluate(&at(10.0), &LineCap::Square), LineCap::Round);
+        // The parsed form survives a JSON round trip.
+        assert_eq!(
+            Property::<f64>::parse(&p_json(&json!({"stops": [[1, 2]]})), "p").unwrap(),
+            Property::<f64>::parse(&json!({"stops": [[1, 2]]}), "p").unwrap()
+        );
+    }
+
+    fn p_json(j: &Json) -> Json {
+        Property::<f64>::parse(j, "p").unwrap().to_json()
+    }
+
+    #[test]
+    fn legacy_property_functions_are_unsupported_not_invalid() {
+        for f in [
+            json!({"property": "height", "stops": [[0, 1], [10, 2]]}),
+            json!({"type": "categorical", "property": "c", "stops": [["a", 1]]}),
+            json!({"stops": [[{"zoom": 1, "value": 2}, 3]]}),
+        ] {
+            let err = Property::<f64>::parse(&f, "paint.x").unwrap_err();
+            assert!(matches!(err, StyleError::Unsupported { .. }), "{err}");
+            assert!(err.to_string().contains("paint.x"), "{err}");
+        }
+        let err = Property::<f64>::parse(&json!({"stops": []}), "p").unwrap_err();
+        assert!(matches!(err, StyleError::Invalid { .. }), "{err}");
+        let err = Property::<f64>::parse(&json!({"foo": 1}), "p").unwrap_err();
+        assert!(err.to_string().contains("expected number"), "{err}");
     }
 
     #[test]

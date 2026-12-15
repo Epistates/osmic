@@ -252,6 +252,26 @@ impl DenseNodeStore {
         Ok(())
     }
 
+    /// Store a node location and return the one it replaced, if any.
+    ///
+    /// One atomic swap, so of several racing writers of the same id exactly
+    /// one sees the slot empty; the others see a previous value. Callers
+    /// that must resolve duplicate ids deterministically use this to detect
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeStoreError::IdOutOfRange`] if `node_id` is not in
+    /// `0..capacity()`.
+    pub fn replace(
+        &self,
+        node_id: i64,
+        coord: FixedCoord,
+    ) -> Result<Option<FixedCoord>, NodeStoreError> {
+        let old = self.slot(node_id)?.swap(coord.pack(), Ordering::Relaxed);
+        Ok(FixedCoord::unpack(old))
+    }
+
     /// Remove a node (e.g. deleted by a replication diff).
     ///
     /// # Errors
@@ -321,6 +341,18 @@ mod tests {
         assert!(store.set(-1, fc(1, 1)).is_err());
         assert_eq!(store.get(10), None);
         assert_eq!(store.get(-1), None);
+    }
+
+    #[test]
+    fn replace_returns_the_previous_location() {
+        let store = DenseNodeStore::in_memory(10).expect("create");
+        assert_eq!(store.replace(4, fc(1, 2)).expect("in range"), None);
+        assert_eq!(
+            store.replace(4, fc(3, 4)).expect("in range"),
+            Some(fc(1, 2))
+        );
+        assert_eq!(store.get(4), Some(fc(3, 4)));
+        assert!(store.replace(11, fc(1, 1)).is_err());
     }
 
     #[test]

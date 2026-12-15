@@ -17,14 +17,10 @@ use crate::plan::plan_draws;
 use crate::renderer::{Renderer, TileDraw, tile_draw_uniform};
 
 fn feature(layer: &str, class: &str, name: Option<&str>, geometry: Geometry) -> DecodedFeature {
-    DecodedFeature {
-        layer: layer.into(),
-        id: None,
-        class: Some(class.into()),
-        name: name.map(str::to_string),
-        tags: vec![],
-        geometry,
-    }
+    let mut feature = DecodedFeature::new(layer, geometry);
+    feature.class = Some(class.into());
+    feature.name = name.map(str::to_string);
+    feature
 }
 
 #[test]
@@ -69,7 +65,7 @@ fn a_loaded_tile_renders_with_style_colors_and_labels() {
     ];
 
     let style = osmic_style::default_style();
-    let data = TileData::build(tile, &features, &style);
+    let data = TileData::build(tile, &features, &style, 0);
 
     let camera = Camera::new(
         (bb.min_lon + bb.max_lon) / 2.0,
@@ -109,6 +105,7 @@ fn a_loaded_tile_renders_with_style_colors_and_labels() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut renderer = Renderer::new(device, queue, format, false, 4, size);
 

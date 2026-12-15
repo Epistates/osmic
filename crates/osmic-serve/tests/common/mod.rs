@@ -55,8 +55,13 @@ fn unique_path() -> PathBuf {
 /// archive's compression), otherwise the writer compresses them.
 pub fn write_archive(tile_type: TileType, compression: Compression, raw: bool) -> PathBuf {
     let path = unique_path();
-    let mut writer = PmTilesWriter::new(tile_type)
-        .tile_compression(compression)
+    let builder = PmTilesWriter::new(tile_type);
+    let builder = if raw {
+        builder.precompressed(compression)
+    } else {
+        builder.tile_compression(compression)
+    };
+    let mut writer = builder
         .min_zoom(0)
         .max_zoom(2)
         .bounds(-10.0, -5.0, 10.0, 5.0)
@@ -68,11 +73,7 @@ pub fn write_archive(tile_type: TileType, compression: Compression, raw: bool) -
     for (z, x, y) in PRESENT {
         let coord = TileCoord::new(z, x, y).unwrap();
         let data = payload(z, x, y);
-        if raw {
-            writer.add_raw_tile(coord, &data).unwrap();
-        } else {
-            writer.add_tile(coord, &data).unwrap();
-        }
+        writer.add_tile(coord, &data).unwrap();
     }
     writer.finalize().unwrap();
     path

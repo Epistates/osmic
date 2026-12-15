@@ -33,6 +33,9 @@ pub trait Plugin: Send + Sync + 'static {
     /// # Errors
     ///
     /// A failure aborts [`App::build`] with [`AppError::Plugin`](crate::AppError::Plugin).
+    /// This plugin's [`cleanup`](Self::cleanup) does not run, so release
+    /// whatever `build` acquired before returning the error (the same goes
+    /// for a panic).
     fn build(&self, app: &mut App) -> Result<(), BoxError>;
 
     /// Finalize once every plugin is built.

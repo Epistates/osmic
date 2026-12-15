@@ -21,6 +21,7 @@ use crate::error::TileError;
 
 /// What one layer contains, collected while rendering.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerStats {
     /// Lowest zoom with a piece of the layer.
     pub min_zoom: u8,
@@ -72,7 +73,11 @@ impl LayerStats {
 }
 
 /// Descriptive metadata for an archive.
+///
+/// Start from [`ArchiveInfo::new`] or [`ArchiveInfo::default`]; new fields may
+/// be added in minor releases.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ArchiveInfo {
     /// Tileset name.
     pub name: String,
@@ -80,6 +85,31 @@ pub struct ArchiveInfo {
     pub description: String,
     /// Attribution HTML shown by map clients.
     pub attribution: String,
+}
+
+impl ArchiveInfo {
+    /// Default metadata with the tileset `name` replaced.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Set the tileset description.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// Set the attribution HTML.
+    #[must_use]
+    pub fn attribution(mut self, attribution: impl Into<String>) -> Self {
+        self.attribution = attribution.into();
+        self
+    }
 }
 
 impl Default for ArchiveInfo {
@@ -199,17 +229,22 @@ impl PmTilesArchive {
             TileCompression::Gzip => Compression::Gzip,
             TileCompression::None => Compression::None,
         };
-        let b = options.bounds;
+        // A header with inverted or non-finite bounds (and a garbage centre)
+        // is worse than world bounds.
+        let b = options
+            .bounds
+            .clamped_to_world()
+            .unwrap_or_else(BBox::world);
         let center = b.center();
         let writer = PmTilesWriter::new(tile_type)
-            .tile_compression(tile_compression)
+            .precompressed(tile_compression)
             .internal_compression(Compression::Gzip)
             .min_zoom(options.min_zoom)
             .max_zoom(options.max_zoom)
             .bounds(b.min_lon, b.min_lat, b.max_lon, b.max_lat)
             .center(center.lon, center.lat)
             .center_zoom(options.min_zoom.midpoint(options.max_zoom))
-            .metadata(&options.metadata.to_string())
+            .metadata(options.metadata.to_string())
             .create(file)
             .map_err(archive_err)?;
         info!(path = %path.display(), "Writing PMTiles archive");
@@ -234,7 +269,7 @@ impl PmTilesArchive {
             )));
         }
         self.last_tile_id = Some(id);
-        self.writer.add_raw_tile(pm, data).map_err(archive_err)?;
+        self.writer.add_tile(pm, data).map_err(archive_err)?;
         self.tiles += 1;
         Ok(())
     }

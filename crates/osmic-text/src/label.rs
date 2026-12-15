@@ -26,7 +26,7 @@ use std::sync::Arc;
 use osmic_core::Color;
 
 use crate::collision::{CollisionIndex, Rect};
-use crate::engine::{ShapedText, TextEngine};
+use crate::engine::{MAX_LABEL_SIDE, ShapedText, TextEngine, effective_halo};
 use crate::font::FontStack;
 
 /// Where a label is attached.
@@ -137,6 +137,7 @@ impl LabelStyle {
 
 /// A label that may or may not fit.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LabelCandidate {
     /// The text, on one line.
     pub text: String,
@@ -148,6 +149,33 @@ pub struct LabelCandidate {
     pub layer_rank: u32,
     /// Secondary priority within a rank: lower sort keys are placed first.
     pub sort_key: f32,
+}
+
+impl LabelCandidate {
+    /// A candidate in rank 0 with sort key 0.
+    pub fn new(text: impl Into<String>, anchor: LabelAnchor, style: LabelStyle) -> Self {
+        Self {
+            text: text.into(),
+            anchor,
+            style,
+            layer_rank: 0,
+            sort_key: 0.0,
+        }
+    }
+
+    /// Set the primary priority (lower ranks are placed first).
+    #[must_use]
+    pub fn with_layer_rank(mut self, layer_rank: u32) -> Self {
+        self.layer_rank = layer_rank;
+        self
+    }
+
+    /// Set the secondary priority within a rank (lower keys first).
+    #[must_use]
+    pub fn with_sort_key(mut self, sort_key: f32) -> Self {
+        self.sort_key = sort_key;
+        self
+    }
 }
 
 /// One glyph of a placed label.
@@ -163,6 +191,7 @@ pub struct PlacedGlyph {
 
 /// A label that was accepted.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PlacedLabel {
     /// Index of the originating [`LabelCandidate`].
     pub candidate: usize,
@@ -354,6 +383,14 @@ impl LabelPlacer {
         if !bounds.overlaps(&self.viewport) {
             return None;
         }
+        // `TextEngine::rasterize` draws nothing for a box this large; do not
+        // reserve space for a label that can never be seen.
+        let pad = 2.0 * (effective_halo(s.halo_width, shaped.font_size).ceil() + 1.0);
+        if bounds.width() + pad > MAX_LABEL_SIDE as f32
+            || bounds.height() + pad > MAX_LABEL_SIDE as f32
+        {
+            return None;
+        }
         if !s.allow_overlap && self.index.collides_any(&rects) {
             return None;
         }
@@ -530,10 +567,19 @@ fn clip_segment(a: [f32; 2], b: [f32; 2], rect: &Rect) -> Option<([f32; 2], [f32
             }
         }
     }
-    Some((
-        [a[0] + dx * t0, a[1] + dy * t0],
-        [a[0] + dx * t1, a[1] + dy * t1],
-    ))
+    // Untouched ends are returned exactly: `a + (b - a) * 1` need not equal
+    // `b` in f32, and `clip_polyline` joins pieces on exact equality.
+    let start = if t0 == 0.0 {
+        a
+    } else {
+        [a[0] + dx * t0, a[1] + dy * t0]
+    };
+    let end = if t1 == 1.0 {
+        b
+    } else {
+        [a[0] + dx * t1, a[1] + dy * t1]
+    };
+    Some((start, end))
 }
 
 /// The parts of `line` inside `rect`, as separate polylines.
@@ -980,6 +1026,46 @@ mod tests {
             (20.0, 2.0, 4.0, [2.0, 4.0])
         );
         assert_eq!(s2.max_angle_degrees, style.max_angle_degrees);
+    }
+
+    #[test]
+    fn a_line_inside_the_viewport_clips_to_one_piece() {
+        // f32 rounding of `a + (b - a) * 1` must not split the line at its
+        // interior vertices.
+        let rect = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            10.0 + (seed >> 8) as f32 / (1u32 << 24) as f32 * 980.0
+        };
+        for _ in 0..200 {
+            let line: Vec<[f32; 2]> = (0..12).map(|_| [next(), next()]).collect();
+            let pieces = clip_polyline(&line, &rect);
+            assert_eq!(pieces, vec![line]);
+        }
+    }
+
+    #[test]
+    fn oversized_rotated_labels_do_not_reserve_space() {
+        // Too large to rasterise (more than 4096 px), so it must not block
+        // the label that follows.
+        let mut engine = test_engine();
+        let mut placer = LabelPlacer::new(Rect::new(0.0, 0.0, 20000.0, 20000.0));
+        let big = LabelCandidate {
+            text: "Wide wide text".into(),
+            anchor: LabelAnchor::Line(vec![[100.0, 100.0], [15000.0, 15000.0]]),
+            style: LabelStyle {
+                font_size: 1000.0,
+                padding: 0.0,
+                ..LabelStyle::default()
+            },
+            layer_rank: 0,
+            sort_key: 0.0,
+        };
+        let small = cand("Hi", [7500.0, 7500.0], 1);
+        let placed = placer.place(&mut engine, &[big, small]);
+        assert_eq!(placed.len(), 1, "{placed:?}");
+        assert_eq!(placed[0].candidate, 1);
     }
 
     #[test]

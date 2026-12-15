@@ -9,7 +9,8 @@
 //! radius are in the same or adjacent cubes: the neighbour search is exact
 //! (also across the antimeridian and at the poles) and O(1) per entity, so
 //! large chains (thousands of identically named locations) stay linear.
-//! Entities without coordinates collapse to one per name. The result is
+//! Entities without coordinates collapse to one per name. Entities without a
+//! name are not deduplicated at all. The result is
 //! deterministic and sorted by element type and id.
 
 use std::collections::{BTreeMap, HashMap};
@@ -74,18 +75,27 @@ pub fn normalize_name(name: &str) -> String {
 /// Deduplicate entities by normalised name and proximity.
 ///
 /// Non-finite or non-positive radii disable deduplication (entities are
-/// returned unchanged apart from ordering).
+/// returned unchanged apart from ordering). Entities whose normalised name
+/// is empty (unnamed ones) are never deduplicated.
 pub fn deduplicate(entities: Vec<Entity>, radius_meters: f64) -> Vec<Entity> {
     let mut out: Vec<Entity> = if !(radius_meters.is_finite() && radius_meters > 0.0) {
         entities
     } else {
         let mut groups: BTreeMap<String, Vec<Entity>> = BTreeMap::new();
+        let mut unnamed = Vec::new();
         for e in entities {
-            groups.entry(normalize_name(&e.name)).or_default().push(e);
+            let name = normalize_name(&e.name);
+            if name.is_empty() {
+                // No name says nothing about identity: never a duplicate.
+                unnamed.push(e);
+            } else {
+                groups.entry(name).or_default().push(e);
+            }
         }
         groups
             .into_values()
             .flat_map(|g| dedup_group(g, radius_meters))
+            .chain(unnamed)
             .collect()
     };
     out.sort_by_key(Entity::sort_key);
@@ -347,6 +357,22 @@ mod tests {
         // Accents are kept; a combining dot on other letters is kept.
         assert_ne!(normalize_name("Café"), normalize_name("Cafe"));
         assert_eq!(normalize_name("Ż"), "ż");
+    }
+
+    #[test]
+    fn unnamed_entities_are_never_duplicates() {
+        let out = deduplicate(
+            vec![
+                entity(1, "", Some((1.0, 1.0)), ""),
+                entity(2, "  ", Some((1.0, 1.0)), "555"),
+                entity(3, "", None, ""),
+                entity(4, "", None, ""),
+                entity(5, "Acme", Some((1.0, 1.0)), ""),
+            ],
+            100.0,
+        );
+        let ids: Vec<i64> = out.iter().map(|e| e.osm_id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
     }
 
     #[test]

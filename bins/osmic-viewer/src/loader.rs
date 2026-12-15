@@ -55,16 +55,27 @@ pub struct TileData {
     /// Labels awaiting placement, anchored in tile-local pixels.
     pub labels: Vec<LabelCandidate>,
     pub pois: Vec<Poi>,
+    /// The integer zoom the style was evaluated at.
+    pub style_zoom: u8,
 }
 
 impl TileData {
-    /// Evaluate `style` over `features` at the tile's zoom and tessellate.
+    /// Evaluate `style` over `features` and tessellate.
     ///
-    /// The style is evaluated at the tile's integer zoom; widths are also
-    /// evaluated one zoom up so the vertex shader can interpolate between
-    /// them as the camera zooms.
-    pub fn build(coord: TileCoord, features: &[DecodedFeature], style: &Style) -> Self {
-        let scene = SceneBuilder::new(style).build(features, &SceneOptions::for_tile(coord));
+    /// The style is evaluated at the integer zoom `max(coord.z, style_zoom)`:
+    /// the tile's own zoom, or, when the camera is zoomed in past the
+    /// archive's deepest tiles, the camera's. Widths are also evaluated one
+    /// zoom up so the vertex shader can interpolate between them as the
+    /// camera zooms.
+    pub fn build(
+        coord: TileCoord,
+        features: &[DecodedFeature],
+        style: &Style,
+        style_zoom: u8,
+    ) -> Self {
+        let zoom = f64::from(coord.z.get().max(style_zoom));
+        let options = SceneOptions::for_tile(coord).with_zoom(zoom);
+        let scene = SceneBuilder::new(style).build(features, &options);
         let mesh = tessellate_scene(&scene, &TessellationOptions::default());
         if mesh.truncated || mesh.skipped > 0 {
             debug!(%coord, truncated = mesh.truncated, skipped = mesh.skipped, "tile mesh incomplete");
@@ -98,7 +109,12 @@ impl TileData {
                 })
             })
             .collect();
-        Self { mesh, labels, pois }
+        Self {
+            mesh,
+            labels,
+            pois,
+            style_zoom: coord.z.get().max(style_zoom),
+        }
     }
 }
 
@@ -207,6 +223,8 @@ fn describe(error: &dyn std::error::Error) -> String {
 /// The outcome of loading one tile.
 pub struct LoadedTile {
     pub coord: TileCoord,
+    /// The style zoom the tile was built for (see [`TileData::build`]).
+    pub style_zoom: u8,
     /// `Ok(None)`: the source has no such tile.
     pub result: Result<Option<TileData>, String>,
 }
@@ -214,6 +232,8 @@ pub struct LoadedTile {
 #[derive(Default)]
 struct Queue {
     pending: VecDeque<TileCoord>,
+    /// Style zoom for tiles that start loading from now on.
+    style_zoom: u8,
     /// Tiles being loaded, or loaded but not yet taken by
     /// [`TileLoader::try_recv`]. Kept until the receiver has the result, so
     /// a request between the worker sending it and the receiver draining
@@ -290,6 +310,17 @@ impl TileLoader {
         self.shared.wake.notify_all();
     }
 
+    /// Evaluate the style at (at least) `zoom` for tiles that start loading
+    /// from now on; see [`TileData::build`]. Tiles already loading or loaded
+    /// keep the zoom they were built for, so callers re-request them.
+    pub fn set_style_zoom(&self, zoom: u8) {
+        self.shared
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .style_zoom = zoom;
+    }
+
     /// A finished tile, if any. From here on the caller owns it: it is no
     /// longer in flight, so a later [`TileLoader::request`] may load it
     /// again.
@@ -327,7 +358,7 @@ fn worker(
     notify: &(dyn Fn() + Send + Sync),
 ) {
     loop {
-        let coord = {
+        let (coord, style_zoom) = {
             let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 if q.shutdown {
@@ -335,20 +366,24 @@ fn worker(
                 }
                 if let Some(c) = q.pending.pop_front() {
                     q.in_flight.insert(c);
-                    break c;
+                    break (c, q.style_zoom);
                 }
                 q = shared.wake.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
         // A bug in decoding or tessellation must not take the worker (and
         // with it, loading) down: report the tile as failed instead.
-        let result = catch_unwind(AssertUnwindSafe(|| load(source, style, coord)))
+        let result = catch_unwind(AssertUnwindSafe(|| load(source, style, coord, style_zoom)))
             .unwrap_or_else(|_| Err(format!("internal error while loading tile {coord}")));
         if let Err(e) = &result {
             warn!(%coord, error = %e, "tile failed to load");
         }
         // The tile stays in flight until `try_recv` takes it.
-        let _ = tx.send(LoadedTile { coord, result });
+        let _ = tx.send(LoadedTile {
+            coord,
+            style_zoom,
+            result,
+        });
         notify();
     }
 }
@@ -357,13 +392,14 @@ fn load(
     source: &dyn TileSource,
     style: &Style,
     coord: TileCoord,
+    style_zoom: u8,
 ) -> Result<Option<TileData>, String> {
     let Some(bytes) = source.fetch(coord)? else {
         return Ok(None);
     };
     let features = mvt_decode::decode_tile(&bytes, coord)
         .map_err(|e| format!("decoding tile {coord}: {e}"))?;
-    Ok(Some(TileData::build(coord, &features, style)))
+    Ok(Some(TileData::build(coord, &features, style, style_zoom)))
 }
 
 #[cfg(test)]
@@ -576,15 +612,13 @@ mod tests {
         let coord = TileCoord::new(2618, 6332, Zoom::clamped(15));
         let bb = coord.bbox();
         let at = |fx: f64, fy: f64| (bb.min_lon + bb.width() * fx, bb.min_lat + bb.height() * fy);
-        let feature =
-            |layer: &str, class: &str, name: Option<&str>, geometry: Geometry| DecodedFeature {
-                layer: layer.into(),
-                id: None,
-                class: Some(class.into()),
-                name: name.map(str::to_string),
-                tags: vec![("phone".into(), "123".into())],
-                geometry,
-            };
+        let feature = |layer: &str, class: &str, name: Option<&str>, geometry: Geometry| {
+            let mut feature = DecodedFeature::new(layer, geometry);
+            feature.class = Some(class.into());
+            feature.name = name.map(str::to_string);
+            feature.tags = vec![("phone".into(), "123".into())];
+            feature
+        };
         let features = vec![
             feature(
                 "landuse",
@@ -620,7 +654,7 @@ mod tests {
                 Geometry::Point(Point::new(at(0.2, 0.2).0, at(0.2, 0.2).1)),
             ),
         ];
-        let data = TileData::build(coord, &features, &style());
+        let data = TileData::build(coord, &features, &style(), 0);
         assert!(!data.mesh.vertices.is_empty() && data.mesh.indices.len().is_multiple_of(3));
         assert!(
             data.mesh
@@ -643,6 +677,40 @@ mod tests {
         assert!(data.weight() > 0);
     }
 
+    #[test]
+    fn style_follows_the_camera_beyond_the_tile_zoom() {
+        let coord = TileCoord::new(70, 95, Zoom::clamped(8));
+        let bb = coord.bbox();
+        let (lon, lat) = (
+            bb.min_lon + bb.width() * 0.5,
+            bb.min_lat + bb.height() * 0.5,
+        );
+        let mut shop = DecodedFeature::new("shop", Geometry::Point(Point::new(lon, lat)));
+        shop.class = Some("bakery".into());
+        shop.name = Some("Bread".into());
+        let mut road = DecodedFeature::new(
+            "highway",
+            Geometry::Line(LineString::from(vec![(lon, lat), (lon + 0.01, lat)])),
+        );
+        road.class = Some("primary".into());
+        let features = vec![shop, road];
+        let at_tile_zoom = TileData::build(coord, &features, &style(), 0);
+        let overzoomed = TileData::build(coord, &features, &style(), 17);
+        assert_eq!((at_tile_zoom.style_zoom, overzoomed.style_zoom), (8, 17));
+        // POI labels start at zoom 15 in the default style.
+        assert!(at_tile_zoom.labels.iter().all(|l| l.text != "Bread"));
+        assert!(overzoomed.labels.iter().any(|l| l.text == "Bread"));
+        // Line widths grow with the style zoom.
+        let widest = |t: &TileData| {
+            t.mesh
+                .vertices
+                .iter()
+                .map(|v| v.half_width[0])
+                .fold(0.0f32, f32::max)
+        };
+        assert!(widest(&overzoomed) > widest(&at_tile_zoom));
+    }
+
     /// Write a one-tile PMTiles archive (z8/70/95) with a forest polygon, a
     /// named road and a named shop, uncompressed.
     fn write_archive(path: &Path) {
@@ -661,20 +729,14 @@ mod tests {
         use osmic_tiles::mvt::encode_tile;
         use osmic_tiles::pmtiles::{ArchiveOptions, PmTilesArchive};
 
-        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| TileFeature {
-            id: None,
-            geom_type,
-            parts,
-            attributes: attrs
+        let feature = |geom_type, parts: Vec<Vec<[i32; 2]>>, attrs: &[(&str, &str)]| {
+            let attributes = attrs
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+                .collect();
+            TileFeature::new(None, geom_type, parts, attributes)
         };
-        let layer = |name: &str, features| TileLayer {
-            name: name.into(),
-            extent: 4096,
-            features,
-        };
+        let layer = |name: &str, features| TileLayer::new(name, 4096, features);
         let tile = encode_tile(&[
             layer(
                 "landuse",

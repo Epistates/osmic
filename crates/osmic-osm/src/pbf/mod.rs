@@ -62,8 +62,14 @@ impl PbfHeader {
     }
 }
 
-/// A location from osmpbf's nanodegree values, or `None` if it does not
-/// fit OSM's 1e-7° grid or lies outside the valid range.
+/// A location from osmpbf's nanodegree values, truncated (toward zero) to
+/// OSM's 1e-7° grid, or `None` if the result lies outside the valid range.
+///
+/// The nanodegree values come from osmpbf, which computes
+/// `offset + granularity * value` unchecked and keeps the block's
+/// granularity and offsets private, so a hostile block can wrap that
+/// arithmetic before this function sees it; only the result is checked
+/// here.
 ///
 /// osmpbf's own `decimicro_*` accessors truncate with `as i32`, which wraps
 /// far out-of-range values back into valid-looking ones; osmium marks a

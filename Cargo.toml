@@ -52,21 +52,20 @@ osmic-repl = { version = "0.2.0", path = "crates/osmic-repl" }
 # Parsing & data
 osmpbf = "0.3"
 rayon = "1.12"
-memmap2 = "0.9.11"
+memmap2 = "0.9.12"
 lasso = { version = "0.7", features = ["multi-threaded"] }
 
 # Geometry
 geo-types = { version = "0.7", features = ["serde"] }
-geo = "0.33"
-rstar = "0.13"
+geo = "0.34"
+rstar = "0.14"
 
 # Tile & format
-pmtiles = { version = "0.24", default-features = false }
-moka = { version = "0.12.16", features = ["future"] }
+pmtiles = { version = "0.28", default-features = false }
 
 # Rendering
-wgpu = "30"
-naga = "30"
+wgpu = "31"
+naga = "31"
 lyon = "1.0"
 tiny-skia = "0.12"
 cosmic-text = "0.19"
@@ -74,12 +73,12 @@ winit = "0.30"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 csscolorparser = "0.9"
-lru = "0.18"
+lru = "0.19"
 
 # Server
 axum = "0.8"
 tower = "0.5"
-hyper-util = { version = "0.1.21", features = ["server-auto", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["server-auto", "server-graceful", "service", "tokio"] }
 tower-http = { version = "0.7", features = ["compression-gzip", "cors", "set-header"] }
 bytes = "1"
 tokio = { version = "1", features = ["full"] }
@@ -91,14 +90,14 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 smallvec = { version = "1.16", features = ["serde"] }
-smol_str = "0.3.6"
+smol_str = "0.3.7"
 rustc-hash = "2"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 tempfile = "3"
 csv = "1.4"
 anyhow = "1"
 ctrlc = { version = "3.5", features = ["termination"] }
-signal-hook = "0.4.5"
+signal-hook = "0.4.6"
 unicode-normalization = "0.1"
 caseless = "0.2.2"
 clap = { version = "4", features = ["derive"] }

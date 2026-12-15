@@ -247,14 +247,15 @@ impl SkiaBackend {
         }
         let candidates: Vec<LabelCandidate> = labels
             .iter()
-            .map(|c| LabelCandidate {
-                text: c.text.clone(),
-                anchor: c
-                    .anchor
-                    .map(|p| [p[0] * scale + offset[0], p[1] * scale + offset[1]]),
-                style: c.style.scaled(scale),
-                layer_rank: c.layer_rank,
-                sort_key: c.sort_key,
+            .map(|c| {
+                LabelCandidate::new(
+                    c.text.clone(),
+                    c.anchor
+                        .map(|p| [p[0] * scale + offset[0], p[1] * scale + offset[1]]),
+                    c.style.scaled(scale),
+                )
+                .with_layer_rank(c.layer_rank)
+                .with_sort_key(c.sort_key)
             })
             .collect();
         let (w, h) = self.physical_size();
@@ -716,13 +717,11 @@ mod tests {
     #[test]
     fn render_labels_applies_its_transform() {
         use osmic_text::{LabelAnchor, LabelStyle};
-        let label = LabelCandidate {
-            text: "Hello".into(),
-            anchor: LabelAnchor::Point([10.0, 10.0]),
-            style: LabelStyle::new(10.0, Color::BLACK),
-            layer_rank: 0,
-            sort_key: 0.0,
-        };
+        let label = LabelCandidate::new(
+            "Hello",
+            LabelAnchor::Point([10.0, 10.0]),
+            LabelStyle::new(10.0, Color::BLACK),
+        );
         let ink = |b: &SkiaBackend| -> (u32, u32) {
             let (w, h) = b.physical_size();
             let data = b.premultiplied_pixels();
@@ -853,13 +852,11 @@ mod tests {
     fn labels_are_drawn_after_all_geometry() {
         use osmic_text::{LabelAnchor, LabelStyle};
         let mut layer = RenderLayer::new(0);
-        layer.push(RenderFeature::Label(LabelCandidate {
-            text: "WWWW".into(),
-            anchor: LabelAnchor::Point([20.0, 10.0]),
-            style: LabelStyle::new(14.0, Color::BLACK),
-            layer_rank: 0,
-            sort_key: 0.0,
-        }));
+        layer.push(RenderFeature::Label(LabelCandidate::new(
+            "WWWW",
+            LabelAnchor::Point([20.0, 10.0]),
+            LabelStyle::new(14.0, Color::BLACK),
+        )));
         let mut top = RenderLayer::new(1);
         top.push(RenderFeature::Fill {
             coords: vec![vec![[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]]],

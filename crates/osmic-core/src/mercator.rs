@@ -103,6 +103,7 @@ pub fn tile_bounds(x: u32, y: u32, zoom: u8) -> BBox {
 /// Inclusive range of tiles at one zoom level. A range whose minimum
 /// exceeds its maximum on either axis is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TileRange {
     /// Zoom level the range applies to.
     pub zoom: u8,

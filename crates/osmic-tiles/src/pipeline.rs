@@ -68,40 +68,17 @@ impl Default for TileGeneratorConfig {
 }
 
 impl TileGeneratorConfig {
-    fn validate(&self) -> Result<(), TileError> {
-        let r = &self.render;
-        let bad = |m: String| Err(TileError::Config(m));
-        if r.min_zoom > r.max_zoom {
-            return bad(format!(
-                "min zoom {} exceeds max zoom {}",
-                r.min_zoom, r.max_zoom
-            ));
-        }
-        if r.max_zoom > osmic_core::Zoom::MAX.get() {
-            return bad(format!(
-                "max zoom {} exceeds {}",
-                r.max_zoom,
-                osmic_core::Zoom::MAX.get()
-            ));
-        }
-        if r.extent == 0 || r.extent > 1 << 16 {
-            return bad(format!("extent {} must be in 1..=65536", r.extent));
-        }
-        for (name, v) in [
-            ("buffer", r.buffer_px),
-            ("simplify tolerance", r.simplify_px),
-            ("max-zoom simplify tolerance", r.simplify_px_max_zoom),
-            ("minimum feature size", r.min_size_px),
-        ] {
-            if !v.is_finite() || v < 0.0 {
-                return bad(format!("{name} must be a non-negative number, got {v}"));
-            }
-        }
-        if r.buffer_px > 128.0 {
-            return bad(format!("buffer {} px exceeds half a tile", r.buffer_px));
-        }
+    /// Check the settings [`TileGenerator::new`] would reject, without
+    /// creating anything.
+    ///
+    /// # Errors
+    ///
+    /// [`TileError::Config`] for an invalid render configuration (see
+    /// [`RenderConfig::validate`]) or a zero tile size limit.
+    pub fn validate(&self) -> Result<(), TileError> {
+        self.render.validate()?;
         if self.max_tile_bytes == 0 {
-            return bad("max tile bytes must be positive".into());
+            return Err(TileError::Config("max tile bytes must be positive".into()));
         }
         Ok(())
     }
@@ -369,7 +346,7 @@ impl TileGenerator {
     /// Render `features` into the sort buffer. Safe to call from many
     /// threads at once.
     pub fn add(&self, features: &[Feature]) -> Result<(), TileError> {
-        let renderer = Renderer::new(&self.config.render, &self.tag_store);
+        let renderer = Renderer::new(&self.config.render, &self.tag_store)?;
         let mut writer = self.sorter.writer();
         let mut local = RenderStats::default();
         let mut failure: Option<TileError> = None;
@@ -497,17 +474,7 @@ impl TileGenerator {
         overwrite: bool,
     ) -> Result<TileSummary, TileError> {
         let stats = self.stats()?;
-        let bounds = if stats.bbox.is_valid() {
-            let m = osmic_core::mercator::MAX_LATITUDE;
-            BBox::new(
-                stats.bbox.min_lon.max(-180.0),
-                stats.bbox.min_lat.max(-m),
-                stats.bbox.max_lon.min(180.0),
-                stats.bbox.max_lat.min(m),
-            )
-        } else {
-            BBox::world()
-        };
+        let bounds = stats.bbox.clamped_to_world().unwrap_or_else(BBox::world);
         let render = &self.config.render;
         let options = ArchiveOptions {
             format: self.encoder.format(),
@@ -577,6 +544,41 @@ mod tests {
             .write_pmtiles(&path, &ArchiveInfo::default(), false)
             .expect("write");
         (path, summary)
+    }
+
+    #[test]
+    fn header_bounds_stay_ordered_for_data_beyond_the_latitude_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(TagStore::new());
+        let config = TileGeneratorConfig {
+            temp_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let g = TileGenerator::new(config, Box::new(MvtEncoder), Arc::clone(&store)).expect("new");
+        let polar = Feature {
+            id: OsmId::node(1),
+            kind: FeatureKind::Amenity(AmenityKind::Cafe),
+            geometry: Geometry::Point(Point::new(10.0, -90.0)),
+            tags: store.intern_tags([("amenity", "cafe")], &TagRetention::All),
+        };
+        g.add_parallel(&[polar]).expect("add");
+        let path = dir.path().join("polar.pmtiles");
+        g.write_pmtiles(&path, &ArchiveInfo::default(), false)
+            .expect("write");
+        let header = std::fs::read(&path).expect("read");
+        let e7 = |at: usize| {
+            f64::from(i32::from_le_bytes(
+                header[at..at + 4].try_into().expect("4"),
+            )) / 1e7
+        };
+        let (min_lat, max_lat, center_lat) = (e7(106), e7(114), e7(123));
+        let m = osmic_core::mercator::MAX_LATITUDE;
+        assert!(min_lat <= max_lat, "{min_lat} > {max_lat}");
+        assert!(min_lat >= -m - 1e-6 && max_lat <= m + 1e-6);
+        assert!(
+            center_lat >= min_lat && center_lat <= max_lat,
+            "{min_lat} {center_lat} {max_lat}"
+        );
     }
 
     #[test]

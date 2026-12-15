@@ -136,13 +136,11 @@ fn primitives() {
         stroke_width: 1.5,
     });
     let mut labels = RenderLayer::new(1);
-    labels.push(RenderFeature::Label(LabelCandidate {
-        text: "Halo Label".into(),
-        anchor: LabelAnchor::Point([60.0, 45.0]),
-        style: LabelStyle::new(14.0, rgb("#222222")).with_halo(rgb("#ffffff"), 2.0),
-        layer_rank: 0,
-        sort_key: 0.0,
-    }));
+    labels.push(RenderFeature::Label(LabelCandidate::new(
+        "Halo Label",
+        LabelAnchor::Point([60.0, 45.0]),
+        LabelStyle::new(14.0, rgb("#222222")).with_halo(rgb("#ffffff"), 2.0),
+    )));
     let mut scene = SceneGraph::new(rgb("#f8f4f0"));
     scene.add_layer(shapes);
     scene.add_layer(labels);
@@ -165,13 +163,11 @@ fn primitives_at_device_pixel_ratio_2() {
         join: LineJoin::Miter,
         dash: vec![9.0, 6.0],
     });
-    layer.push(RenderFeature::Label(LabelCandidate {
-        text: "2x".into(),
-        anchor: LabelAnchor::Point([50.0, 40.0]),
-        style: LabelStyle::new(14.0, Color::BLACK).with_halo(rgb("#ffffff"), 1.5),
-        layer_rank: 0,
-        sort_key: 0.0,
-    }));
+    layer.push(RenderFeature::Label(LabelCandidate::new(
+        "2x",
+        LabelAnchor::Point([50.0, 40.0]),
+        LabelStyle::new(14.0, Color::BLACK).with_halo(rgb("#ffffff"), 1.5),
+    )));
     let mut scene = SceneGraph::new(rgb("#f8f4f0"));
     scene.add_layer(layer);
     let mut b = backend(100, 60, 2.0);
@@ -181,14 +177,10 @@ fn primitives_at_device_pixel_ratio_2() {
 }
 
 fn feature(layer: &str, class: &str, name: Option<&str>, geometry: Geometry) -> DecodedFeature {
-    DecodedFeature {
-        layer: layer.into(),
-        id: None,
-        class: Some(class.into()),
-        name: name.map(str::to_string),
-        tags: vec![],
-        geometry,
-    }
+    let mut feature = DecodedFeature::new(layer, geometry);
+    feature.class = Some(class.into());
+    feature.name = name.map(str::to_string);
+    feature
 }
 
 /// Style → scene → raster, end to end: land use, water with an island,
@@ -337,13 +329,11 @@ fn default_style_map() {
 #[test]
 fn rendering_is_deterministic() {
     let mut layer = RenderLayer::new(0);
-    layer.push(RenderFeature::Label(LabelCandidate {
-        text: "Deterministic".into(),
-        anchor: LabelAnchor::Line(vec![[5.0, 10.0], [180.0, 40.0]]),
-        style: LabelStyle::new(13.0, Color::BLACK).with_halo(Color::WHITE, 1.5),
-        layer_rank: 0,
-        sort_key: 0.0,
-    }));
+    layer.push(RenderFeature::Label(LabelCandidate::new(
+        "Deterministic",
+        LabelAnchor::Line(vec![[5.0, 10.0], [180.0, 40.0]]),
+        LabelStyle::new(13.0, Color::BLACK).with_halo(Color::WHITE, 1.5),
+    )));
     let mut scene = SceneGraph::new(Color::WHITE);
     scene.add_layer(layer);
     let render = || {

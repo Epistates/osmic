@@ -60,6 +60,7 @@ impl CompareOp {
 
 /// How `interpolate` blends between stops.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Interpolation {
     /// `["linear"]`.
     Linear,

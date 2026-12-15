@@ -193,6 +193,160 @@ fn extract_every_format_with_safe_csv() {
 }
 
 #[test]
+fn extract_accepts_a_bbox_with_negative_longitudes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let out = dir.path().join("bbox.csv");
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&out)
+        .args(["--tags", "amenity=*", "--bbox", "-122.5,37.7,-122.3,37.8"])
+        .assert()
+        .success();
+    assert!(out.is_file());
+}
+
+#[test]
+fn a_file_node_store_is_scratch_space() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let store = dir.path().join("nodes.bin");
+    let spec = format!("file:{}:100", store.display());
+
+    // A file that is already there is not wiped without --force.
+    std::fs::write(&store, b"precious").expect("write");
+    osmic()
+        .arg("inspect")
+        .arg(&pbf)
+        .args(["--node-store", &spec])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(std::fs::read(&store).expect("read"), b"precious");
+
+    // With --force it is recreated, and removed once the run is over.
+    osmic()
+        .arg("inspect")
+        .arg(&pbf)
+        .args(["--node-store", &spec, "--force"])
+        .assert()
+        .success();
+    assert!(!store.exists(), "inspect leaves the node store behind");
+
+    // Also after extract, and after a failed run.
+    let out = dir.path().join("out.csv");
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&out)
+        .args(["--all-tags", "--node-store", &spec])
+        .assert()
+        .success();
+    assert!(!store.exists(), "extract leaves the node store behind");
+    let tiles = dir.path().join("t.pmtiles");
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&tiles)
+        .args(["--zoom", "12", "--node-store", &spec])
+        .assert()
+        .success();
+    assert!(
+        !store.exists(),
+        "generate-tiles leaves the node store behind"
+    );
+    // The node store is not touched when the output is refused.
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&tiles)
+        .args(["--node-store", &spec])
+        .assert()
+        .code(1);
+    assert!(!store.exists());
+}
+
+#[test]
+fn impossible_outputs_fail_before_any_work() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    let archive = dir.path().join("a.pmtiles");
+    // An output that is a directory, the input, or the style.
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(dir.path())
+        .arg("--force")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("is a directory"));
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&pbf)
+        .arg("--force")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the input"));
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(&archive)
+        .arg("--style")
+        .arg(&archive)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the"));
+    osmic()
+        .arg("extract")
+        .arg(&pbf)
+        .arg(&pbf)
+        .args(["--all-tags", "--format", "csv", "--force"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("same file as the input"));
+    assert!(!archive.exists());
+    assert!(std::fs::metadata(&pbf).expect("input intact").len() > 100);
+}
+
+#[test]
+fn zero_limits_are_usage_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(dir.path().join("z.pmtiles"))
+        .args(["--memory-mb", "0"])
+        .assert()
+        .code(2);
+    for flag in ["--max-diffs", "--max-diff-mb", "--timeout"] {
+        osmic()
+            .arg("update")
+            .arg(&pbf)
+            .args([flag, "0"])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn a_bad_tile_config_is_reported_before_the_geojson_is_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("broken.geojson");
+    std::fs::write(&input, b"{ this is not json").expect("write");
+    osmic()
+        .arg("generate-tiles")
+        .arg(&input)
+        .arg(dir.path().join("x.pmtiles"))
+        .args(["--extent", "0"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("extent"));
+}
+
+#[test]
 fn usage_and_runtime_errors_have_distinct_exit_codes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pbf = fixture(dir.path());

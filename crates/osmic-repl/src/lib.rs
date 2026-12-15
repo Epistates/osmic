@@ -71,6 +71,29 @@ impl Default for UpdateOptions {
 }
 
 impl UpdateOptions {
+    /// Reject limits of zero, which could only make a run do nothing while
+    /// reporting success (or fail every request).
+    fn validate(&self) -> Result<(), ReplError> {
+        let zero = |name: &str| {
+            Err(ReplError::InvalidOption(format!(
+                "{name} must be greater than zero"
+            )))
+        };
+        if self.max_diffs == 0 {
+            return zero("max_diffs");
+        }
+        if self.max_objects == 0 {
+            return zero("max_objects");
+        }
+        if self.client.max_diff_bytes == 0 {
+            return zero("max_diff_bytes");
+        }
+        if self.client.request_timeout.is_zero() {
+            return zero("request_timeout");
+        }
+        Ok(())
+    }
+
     /// Use `server` instead of the URL in the PBF header.
     #[must_use]
     pub fn server(mut self, server: Option<String>) -> Self {
@@ -150,8 +173,11 @@ fn same_stream(a: &str, b: &str) -> bool {
 ///
 /// - [`ReplError::State`] if the input has no replication URL or sequence
 ///   and `options` supplies none, if `options.server` names a different
-///   stream than the header without a `start_sequence`, or if the server's
-///   state is inconsistent.
+///   stream than the header without a `start_sequence`, if the server's
+///   state is inconsistent, or if the start sequence is ahead of the newest
+///   one the server has published.
+/// - [`ReplError::InvalidOption`] for a zero `max_diffs`, `max_objects`,
+///   [`ClientOptions::max_diff_bytes`] or request timeout.
 /// - [`ReplError::UnsupportedInput`] as for [`apply_to_pbf`].
 /// - [`ReplError::InsecureUrl`], [`ReplError::Http`] or
 ///   [`ReplError::TooLarge`] from the [`ReplicationClient`].
@@ -165,6 +191,7 @@ pub fn update_pbf(
     output: &Path,
     options: &UpdateOptions,
 ) -> Result<UpdateReport, ReplError> {
+    options.validate()?;
     let header = osmic_osm::pbf::read_header(input)?;
     let base_url = options
         .server
@@ -205,6 +232,13 @@ pub fn update_pbf(
 
     let client = ReplicationClient::new(&base_url, options.client.clone())?;
     let latest = client.latest_state()?;
+    if latest.sequence < sequence {
+        return Err(ReplError::State(format!(
+            "the data is at sequence {sequence} but {base_url} has only published up to {}; \
+             check the start sequence and that this is the right stream",
+            latest.sequence
+        )));
+    }
     let target = latest
         .sequence
         .min(sequence.saturating_add(options.max_diffs));

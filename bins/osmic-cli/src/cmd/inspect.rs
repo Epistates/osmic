@@ -9,7 +9,7 @@ use clap::Args;
 
 use osmic_osm::{Feature, FeatureSink, NodeStorage, PbfProcessor, PipelineConfig, TagRetention};
 
-use super::{fmt_bytes, fmt_count};
+use super::{claim_node_store, fmt_bytes, fmt_count};
 use crate::args::parse_node_store;
 
 #[derive(Debug, Args)]
@@ -18,8 +18,15 @@ pub struct InspectArgs {
     pub input: PathBuf,
 
     /// Node location storage: sparse, dense[:MAX_ID] or file:PATH[:MAX_ID]
+    /// (a memory-mapped file instead of RAM, recreated on every run and
+    /// deleted afterwards). End a PATH that itself ends in :DIGITS with a
+    /// colon, e.g. file:/mnt/a:2024:
     #[arg(long, default_value = "sparse", value_parser = parse_node_store)]
     pub node_store: NodeStorage,
+
+    /// Replace an existing --node-store file
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// Counts features per layer without keeping them.
@@ -47,6 +54,7 @@ pub fn run(args: InspectArgs) -> anyhow::Result<()> {
     if !args.input.is_file() {
         bail!("input file {} does not exist", args.input.display());
     }
+    let _store = claim_node_store(&args.node_store, args.force)?;
     let size = std::fs::metadata(&args.input)?.len();
     let processor = PbfProcessor::new(
         PipelineConfig::new()

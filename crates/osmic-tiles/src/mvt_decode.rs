@@ -121,6 +121,7 @@ impl From<bool> for AttrValue {
 
 /// A decoded feature in geographic coordinates.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct DecodedFeature {
     /// Name of the tile layer the feature belongs to.
     pub layer: String,
@@ -138,6 +139,19 @@ pub struct DecodedFeature {
 }
 
 impl DecodedFeature {
+    /// A feature of `layer` with no id, class, name or other attributes;
+    /// set those through the public fields.
+    pub fn new(layer: impl Into<String>, geometry: Geometry) -> Self {
+        Self {
+            layer: layer.into(),
+            id: None,
+            class: None,
+            name: None,
+            tags: Vec::new(),
+            geometry,
+        }
+    }
+
     /// The attribute `key` (including `class` and `name`), if present.
     pub fn attribute(&self, key: &str) -> Option<AttrRef<'_>> {
         let special = match key {
@@ -363,6 +377,7 @@ pub fn decode_layers(data: &[u8]) -> Result<Vec<TileLayer>, DecodeError> {
 
 /// A layer's attribute dictionaries, in encoded order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerTables {
     /// The layer name.
     pub name: String,

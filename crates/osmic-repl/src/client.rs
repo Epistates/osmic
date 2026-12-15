@@ -4,8 +4,11 @@
 //!   otherwise feed arbitrary edits into the dataset).
 //! - Connect and overall timeouts bound every request.
 //! - Response bodies are size-limited.
-//! - Network errors and 5xx responses are retried with exponential backoff;
-//!   a 404 for the next diff means "not published yet", not an error.
+//! - Transient failures (I/O errors, timeouts, refused or dropped
+//!   connections, 5xx and 429 responses) are retried with exponential
+//!   backoff. Permanent ones (TLS, DNS, redirect and protocol errors,
+//!   other statuses) fail at once. A 404 for the next diff means "not
+//!   published yet", not an error.
 
 use std::thread::sleep;
 use std::time::Duration;
@@ -76,6 +79,32 @@ impl ClientOptions {
     }
 }
 
+/// Whether retrying could help: the network or server misbehaved, as
+/// opposed to a request that is wrong however often it is sent (TLS or DNS
+/// failure, a refused redirect, a protocol violation).
+fn is_transient(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, Interrupted,
+        NotConnected, TimedOut, UnexpectedEof, WouldBlock,
+    };
+    match e {
+        ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            BrokenPipe
+                | ConnectionAborted
+                | ConnectionRefused
+                | ConnectionReset
+                | Interrupted
+                | NotConnected
+                | TimedOut
+                | UnexpectedEof
+                | WouldBlock
+        ),
+        _ => false,
+    }
+}
+
 /// A replication server.
 pub struct ReplicationClient {
     base_url: String,
@@ -95,9 +124,20 @@ impl ReplicationClient {
     /// # Errors
     ///
     /// [`ReplError::InsecureUrl`] if `base_url` is not `https://` (or `http://`
-    /// with [`ClientOptions::allow_http`]).
+    /// with [`ClientOptions::allow_http`]); [`ReplError::UrlCredentials`] if
+    /// it contains `user:password@`, which would end up in the header of
+    /// every PBF written from this server's state.
     pub fn new(base_url: &str, options: ClientOptions) -> Result<Self, ReplError> {
         let lower = base_url.to_ascii_lowercase();
+        let authority = lower
+            .split_once("://")
+            .map_or("", |(_, rest)| rest)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.contains('@') {
+            return Err(ReplError::UrlCredentials);
+        }
         if !(lower.starts_with("https://") || (options.allow_http && lower.starts_with("http://")))
         {
             return Err(ReplError::InsecureUrl {
@@ -133,7 +173,8 @@ impl ReplicationClient {
             // Diffs are already gzip files; ask servers not to wrap them in a
             // transfer encoding as well (both forms are accepted anyway).
             let request = self.agent.get(url).header("Accept-Encoding", "identity");
-            let outcome: Result<(), String> = match request.call() {
+            // `Err((message, transient))`: only transient failures retry.
+            let outcome: Result<(), (String, bool)> = match request.call() {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
                     match status {
@@ -145,10 +186,10 @@ impl ReplicationClient {
                                     limit,
                                 });
                             }
-                            Err(e) => Err(e.to_string()),
+                            Err(e) => Err((e.to_string(), is_transient(&e))),
                         },
                         404 => return Ok(Fetch::NotFound),
-                        500..=599 | 429 => Err(format!("HTTP {status}")),
+                        500..=599 | 429 => Err((format!("HTTP {status}"), true)),
                         _ => {
                             return Err(ReplError::Http {
                                 url: url.to_string(),
@@ -157,10 +198,10 @@ impl ReplicationClient {
                         }
                     }
                 }
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err((e.to_string(), is_transient(&e))),
             };
-            if let Err(message) = outcome {
-                if attempt == attempts {
+            if let Err((message, transient)) = outcome {
+                if !transient || attempt == attempts {
                     return Err(ReplError::Http {
                         url: url.to_string(),
                         message,
