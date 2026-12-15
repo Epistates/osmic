@@ -67,6 +67,16 @@ pub enum OsmError {
     #[error("node store")]
     NodeStore(#[from] osmic_index::NodeStoreError),
 
+    /// A node has a negative id, which dense node stores cannot hold
+    /// (JOSM-style edits and some extracts use them).
+    #[error(
+        "node id {id} is negative; a dense node store holds only non-negative ids, use a sparse store (--node-store sparse)"
+    )]
+    NegativeNodeId {
+        /// The node id.
+        id: i64,
+    },
+
     /// A GeoJSON input could not be parsed; the message names the file.
     #[error("invalid GeoJSON: {0}")]
     GeoJson(String),

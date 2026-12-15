@@ -48,6 +48,11 @@ fn get<'a>(tags: &[(&'a str, &'a str)], key: &str) -> &'a str {
     tags.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| *v)
 }
 
+/// The first of `keys` that has a non-empty value.
+fn first_non_empty_key<'k>(tags: &[(&str, &str)], keys: &[&'k str]) -> Option<&'k str> {
+    keys.iter().copied().find(|k| !get(tags, k).is_empty())
+}
+
 fn first_non_empty(tags: &[(&str, &str)], keys: &[&str]) -> String {
     keys.iter()
         .map(|k| get(tags, k))
@@ -133,15 +138,32 @@ impl Entity {
         first_non_empty(tags, &["website", "contact:website", "url"])
     }
 
-    /// Format remaining tags as semicolon-separated key=value pairs,
-    /// excluding address, contact, and metadata fields.
+    /// Format remaining tags as semicolon-separated key=value pairs.
+    ///
+    /// Leaves out only the tags whose value already went into a dedicated
+    /// field: `name`, `operator`, the `phone`/`website` key that
+    /// [`extract_phone`](Self::extract_phone) / [`extract_website`](Self::extract_website)
+    /// chose, and the `addr:*` keys that [`build_address`](Self::build_address)
+    /// used. Every other tag (`contact:email`, `contact:fax`, the losing
+    /// phone key, `addr:country`, ...) stays.
     pub fn format_tags(tags: &[(&str, &str)]) -> String {
-        const SKIP_KEYS: &[&str] = &["name", "phone", "telephone", "website", "url", "operator"];
-        const SKIP_PREFIXES: &[&str] = &["addr:", "contact:"];
+        let phone = first_non_empty_key(tags, &["phone", "contact:phone", "telephone"]);
+        let website = first_non_empty_key(tags, &["website", "contact:website", "url"]);
+        let street = !get(tags, "addr:street").is_empty();
+        let in_address = |k: &str| match k {
+            "addr:street" | "addr:city" | "addr:state" | "addr:postcode" => {
+                !get(tags, k).is_empty()
+            }
+            "addr:housenumber" => street && !get(tags, k).is_empty(),
+            _ => false,
+        };
         let mut filtered: Vec<(&str, &str)> = tags
             .iter()
             .filter(|(k, _)| {
-                !SKIP_KEYS.contains(k) && !SKIP_PREFIXES.iter().any(|p| k.starts_with(p))
+                !matches!(*k, "name" | "operator")
+                    && Some(*k) != phone
+                    && Some(*k) != website
+                    && !in_address(k)
             })
             .copied()
             .collect();
@@ -255,6 +277,38 @@ mod tests {
         ];
         assert_eq!(Entity::extract_phone(&tags), "555");
         assert_eq!(Entity::extract_website(&tags), "https://x");
+    }
+
+    #[test]
+    fn tags_keep_everything_not_promoted_to_a_column() {
+        let tags = [
+            ("name", "Midas"),
+            ("phone", "111"),
+            ("contact:phone", "222"),
+            ("contact:email", "a@b.example"),
+            ("contact:fax", "333"),
+            ("website", "https://a"),
+            ("url", "https://b"),
+            ("addr:street", "Main"),
+            ("addr:housenumber", "1"),
+            ("addr:country", "US"),
+            ("shop", "car_repair"),
+        ];
+        assert_eq!(
+            Entity::format_tags(&tags),
+            "addr:country=US; contact:email=a@b.example; contact:fax=333; \
+             contact:phone=222; shop=car_repair; url=https://b"
+        );
+        // A housenumber without a street never reaches the address.
+        assert_eq!(
+            Entity::format_tags(&[("addr:housenumber", "1")]),
+            "addr:housenumber=1"
+        );
+        // contact:phone wins when phone is empty, and is the one left out.
+        assert_eq!(
+            Entity::format_tags(&[("phone", ""), ("contact:phone", "2")]),
+            "phone="
+        );
     }
 
     #[test]

@@ -386,28 +386,48 @@ impl Ring {
             && self.max.lat >= other.max.lat
     }
 
+    /// Where a point given in doubled coordinates lies relative to this
+    /// ring.
+    fn locate2(&self, lon2: i64, lat2: i64) -> Location {
+        match (self.coords.len() >= INDEX_MIN_VERTICES).then(|| {
+            self.index
+                .get_or_init(|| EdgeIndex::new(&self.coords, self.min.lat, self.max.lat))
+        }) {
+            // An edge spanning a half-integer latitude also spans its floor.
+            Some(index) => locate2(
+                lon2,
+                lat2,
+                index
+                    .edges(i32::try_from(lat2 >> 1).unwrap_or(i32::MAX))
+                    .iter()
+                    .map(|&i| (self.coords[i as usize], self.coords[i as usize + 1])),
+            ),
+            None => locate2(lon2, lat2, self.coords.windows(2).map(|w| (w[0], w[1]))),
+        }
+    }
+
     /// Whether `other` lies inside this ring. Rings never cross, so the
     /// first vertex of `other` that is not on this ring's boundary decides.
+    /// When every vertex is on the boundary (a hole drawn between vertices
+    /// of its outer ring), the midpoint of the first edge that is not
+    /// itself on the boundary decides; midpoints are exact in doubled
+    /// coordinates.
     fn contains_ring(&self, other: &Ring) -> bool {
         if !self.bbox_contains(other) {
             return false;
         }
-        let index = (self.coords.len() >= INDEX_MIN_VERTICES).then(|| {
-            self.index
-                .get_or_init(|| EdgeIndex::new(&self.coords, self.min.lat, self.max.lat))
+        let midpoints = other.coords.windows(2).map(|w| {
+            (
+                i64::from(w[0].lon) + i64::from(w[1].lon),
+                i64::from(w[0].lat) + i64::from(w[1].lat),
+            )
         });
-        for &p in &other.coords {
-            let location = match index {
-                Some(index) => point_in_edges(
-                    p,
-                    index
-                        .edges(p.lat)
-                        .iter()
-                        .map(|&i| (self.coords[i as usize], self.coords[i as usize + 1])),
-                ),
-                None => point_in_edges(p, self.coords.windows(2).map(|w| (w[0], w[1]))),
-            };
-            match location {
+        let vertices = other
+            .coords
+            .iter()
+            .map(|p| (2 * i64::from(p.lon), 2 * i64::from(p.lat)));
+        for (lon2, lat2) in vertices.chain(midpoints) {
+            match self.locate2(lon2, lat2) {
                 Location::Inside => return true,
                 Location::Outside => return false,
                 Location::Boundary => {}
@@ -433,16 +453,18 @@ enum Location {
 
 /// Exact point-in-ring test (even–odd crossing count) on fixed-point
 /// coordinates over a ring's edges — all of them, or at least every edge
-/// whose latitude span contains `p`.
-fn point_in_edges(
-    p: FixedCoord,
+/// whose latitude span contains the point. The point is in doubled
+/// coordinates so edge midpoints are representable.
+fn locate2(
+    lon2: i64,
+    lat2: i64,
     edges: impl Iterator<Item = (FixedCoord, FixedCoord)>,
 ) -> Location {
-    let (px, py) = (i128::from(p.lon), i128::from(p.lat));
+    let (px, py) = (i128::from(lon2), i128::from(lat2));
     let mut inside = false;
     for (a, b) in edges {
-        let (ax, ay) = (i128::from(a.lon), i128::from(a.lat));
-        let (bx, by) = (i128::from(b.lon), i128::from(b.lat));
+        let (ax, ay) = (2 * i128::from(a.lon), 2 * i128::from(a.lat));
+        let (bx, by) = (2 * i128::from(b.lon), 2 * i128::from(b.lat));
         let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
         if cross == 0
             && px >= ax.min(bx)
@@ -637,6 +659,30 @@ mod tests {
         assert!(p[0].interiors()[0].is_cw());
         assert!(p[1].interiors().is_empty());
         assert_eq!((r.outer_rings, r.inner_rings, r.role_mismatches), (2, 1, 0));
+    }
+
+    #[test]
+    fn hole_whose_vertices_all_lie_on_the_outer_ring_is_still_a_hole() {
+        let hexagon = vec![
+            f(10, 0),
+            f(30, 0),
+            f(40, 10),
+            f(30, 20),
+            f(10, 20),
+            f(0, 10),
+            f(10, 0),
+        ];
+        // Every vertex is a hexagon vertex; no edge is shared.
+        let triangle = vec![f(10, 0), f(40, 10), f(10, 20), f(10, 0)];
+        let (g, r) = assemble_area(&[
+            way(1, Role::Outer, &hexagon),
+            way(2, Role::Inner, &triangle),
+        ])
+        .expect("valid");
+        let p = polygons(&g);
+        assert_eq!(p.len(), 1, "the triangle is a hole, not a second outer");
+        assert_eq!(p[0].interiors().len(), 1);
+        assert_eq!((r.outer_rings, r.inner_rings, r.role_mismatches), (1, 1, 0));
     }
 
     #[test]
