@@ -4,7 +4,7 @@
 //! - [`render`]: features → per-zoom, per-tile geometry (projection,
 //!   simplification, clipping, quantisation).
 //! - [`model`]: the in-memory tile representation.
-//! - [`mvt`], [`mlt`] (`mlt` feature): tile encoders; [`mvt_decode`]: a
+//! - [`mvt`], `mlt` (`mlt` feature): tile encoders; [`mvt_decode`]: a
 //!   decoder that is safe on untrusted input.
 //! - [`assemble`]: size-budgeted tile assembly and compression.
 //! - [`pipeline`] (`native`): [`TileGenerator`], a streaming,
