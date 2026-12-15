@@ -125,13 +125,13 @@ fn meta_of(
     uid: Option<i32>,
     user: &str,
 ) -> Option<ElementMeta> {
-    Some(ElementMeta {
-        version: version?,
-        timestamp: milli_timestamp.unwrap_or(0).div_euclid(1000),
-        changeset: changeset.unwrap_or(0),
-        uid: uid.unwrap_or(0),
-        user: user.to_owned(),
-    })
+    Some(ElementMeta::new(
+        version?,
+        milli_timestamp.unwrap_or(0).div_euclid(1000),
+        changeset.unwrap_or(0),
+        uid.unwrap_or(0),
+        user,
+    ))
 }
 
 fn owned<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
@@ -400,7 +400,7 @@ pub fn apply_to_pbf(
     if !header.is_sorted() {
         return Err(ReplError::UnsupportedInput {
             path: input.to_path_buf(),
-            reason: "it is not sorted by type and id; sort it first (osmium sort)",
+            reason: "it is not sorted by type and id; sort it first (osmium sort)".into(),
         });
     }
     if header.has_locations_on_ways() {
@@ -408,7 +408,8 @@ pub fn apply_to_pbf(
             path: input.to_path_buf(),
             reason: "it stores node locations on ways, which changed ways cannot be given \
                      here; update a file without them and add them afterwards \
-                     (osmium add-locations-to-ways)",
+                     (osmium add-locations-to-ways)"
+                .into(),
         });
     }
     let ranges = blob_ranges(input)?;

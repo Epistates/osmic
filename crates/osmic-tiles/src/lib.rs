@@ -37,7 +37,7 @@ pub use encode::{MvtEncoder, TileEncoder, TileFormat};
 pub use error::TileError;
 #[cfg(feature = "mlt")]
 pub use mlt::MltEncoder;
-pub use model::{GeomType, TileFeature, TileLayer};
+pub use model::{AttrValue, GeomType, TileFeature, TileLayer};
 #[cfg(feature = "native")]
 pub use pipeline::{TileGenerator, TileGeneratorConfig, TileSummary};
 #[cfg(feature = "native")]

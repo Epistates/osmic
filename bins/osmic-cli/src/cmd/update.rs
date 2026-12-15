@@ -89,7 +89,7 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<()> {
         report.from.sequence, report.to.sequence, report.latest_sequence
     );
     if let Some(t) = &report.to.timestamp {
-        println!("data as of      {}", printable(t));
+        println!("data as of      {}", printable(&t.to_string()));
     }
     println!("diffs applied   {:>12}", fmt_count(report.diffs_applied));
     println!("created         {:>12}", fmt_count(report.stats.created));

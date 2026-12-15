@@ -10,7 +10,7 @@ use crate::event::{Event, EventBus};
 use crate::plugin::{Plugin, PluginGroup, Registered};
 use crate::resource::Resources;
 
-type Runner = Box<dyn FnOnce(&mut App) -> Result<(), BoxError>>;
+type Runner = Box<dyn FnOnce(&mut App) -> Result<(), BoxError> + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -180,9 +180,12 @@ impl App {
 
     /// Set the function [`run`](Self::run) calls after building, typically a
     /// server or event loop. Without one, `run` builds and cleans up.
+    ///
+    /// The runner must be `Send`, so an [`App`] can move between threads
+    /// (for example into `tokio::spawn` or `spawn_blocking`).
     pub fn set_runner<F>(&mut self, runner: F) -> &mut Self
     where
-        F: FnOnce(&mut App) -> Result<(), BoxError> + 'static,
+        F: FnOnce(&mut App) -> Result<(), BoxError> + Send + 'static,
     {
         if self.runner.is_some() {
             warn!("Replacing the app runner set by an earlier plugin");
@@ -355,6 +358,19 @@ mod tests {
 
     use super::*;
     use crate::plugin::PluginGroupBuilder;
+
+    /// `App` moves between threads, runner included.
+    #[test]
+    fn app_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<App>();
+        let mut app = App::new();
+        app.set_runner(|_| Ok(()));
+        std::thread::spawn(move || app.run())
+            .join()
+            .expect("thread")
+            .expect("runs");
+    }
 
     /// Shared record of lifecycle calls, in order.
     #[derive(Clone, Default)]

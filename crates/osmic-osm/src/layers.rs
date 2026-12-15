@@ -7,6 +7,7 @@ use std::str::FromStr;
 /// which becomes its vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Layer {
     /// Roads and paths (`highway=*`).
     Highway,
@@ -50,7 +51,9 @@ pub enum Layer {
 
 impl Layer {
     /// Every layer, in a stable order.
-    pub const ALL: [Layer; 19] = [
+    ///
+    /// A slice, not an array, so adding a layer does not change its type.
+    pub const ALL: &'static [Layer] = &[
         Self::Highway,
         Self::Building,
         Self::Water,
@@ -100,10 +103,10 @@ impl Layer {
     /// The layer named `name`, without allocating on a miss (unlike
     /// [`FromStr`], whose error lists the available layers).
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|l| l.as_str() == name)
+        Self::ALL.iter().copied().find(|l| l.as_str() == name)
     }
 
-    const fn bit(self) -> u32 {
+    const fn bit(self) -> u64 {
         1 << self as u8
     }
 }
@@ -134,13 +137,18 @@ impl FromStr for Layer {
 }
 
 /// A set of enabled layers (bitset).
+///
+/// The set holds up to 64 layers; a compile-time check fails the build if
+/// [`Layer::ALL`] ever outgrows that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LayerSet(u32);
+pub struct LayerSet(u64);
+
+const _: () = assert!(Layer::ALL.len() <= u64::BITS as usize);
 
 impl LayerSet {
     /// Every layer.
     pub const fn all() -> Self {
-        Self((1 << Layer::ALL.len()) - 1)
+        Self(u64::MAX >> (u64::BITS as usize - Layer::ALL.len()))
     }
 
     /// No layers.
@@ -170,7 +178,10 @@ impl LayerSet {
 
     /// Enabled layers in [`Layer::ALL`] order.
     pub fn iter(self) -> impl Iterator<Item = Layer> {
-        Layer::ALL.into_iter().filter(move |l| self.contains(*l))
+        Layer::ALL
+            .iter()
+            .copied()
+            .filter(move |l| self.contains(*l))
     }
 
     /// Parse a comma-separated list of layer names (whitespace ignored).
@@ -224,7 +235,7 @@ mod tests {
 
     #[test]
     fn all_and_none() {
-        for l in Layer::ALL {
+        for l in Layer::ALL.iter().copied() {
             assert!(LayerSet::all().contains(l));
             assert!(!LayerSet::none().contains(l));
         }
@@ -233,7 +244,7 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for l in Layer::ALL {
+        for l in Layer::ALL.iter().copied() {
             assert_eq!(l.as_str().parse::<Layer>(), Ok(l));
             assert_eq!(Layer::from_name(l.as_str()), Some(l));
         }

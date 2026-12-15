@@ -232,6 +232,7 @@ pub struct PipelineStats {
 }
 
 /// Result of a streaming run.
+#[non_exhaustive]
 pub struct RunOutput {
     /// The input file's header.
     pub header: PbfHeader,
@@ -245,6 +246,7 @@ pub struct RunOutput {
 }
 
 /// Result of [`PbfProcessor::process`].
+#[non_exhaustive]
 pub struct ProcessedData {
     /// The input file's header (default for GeoJSON input).
     pub header: PbfHeader,
@@ -444,6 +446,7 @@ pub type RelationSelector<'a> = dyn Fn(&[(&str, &str)]) -> bool + Sync + 'a;
 
 /// A member of a relation selected by [`scan_nodes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RelationMember {
     /// Element type of the member.
     pub osm_type: OsmType,
@@ -455,6 +458,7 @@ pub struct RelationMember {
 
 /// A relation selected by [`scan_nodes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RelationRecord {
     /// OSM relation id.
     pub id: i64,
@@ -465,6 +469,7 @@ pub struct RelationRecord {
 }
 
 /// Result of [`scan_nodes`].
+#[non_exhaustive]
 pub struct NodeScan {
     /// The input file's header.
     pub header: PbfHeader,

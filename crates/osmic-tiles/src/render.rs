@@ -28,7 +28,7 @@ use osmic_core::{Geometry, TileCoord, Zoom};
 use osmic_osm::{Feature, Layer, TagStore};
 
 use crate::error::TileError;
-use crate::model::{GeomType, TileFeature, ring_area2};
+use crate::model::{AttrValue, GeomType, TileFeature, ring_area2};
 
 /// Which attributes are written into tiles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -145,7 +145,7 @@ pub struct RenderedFeature<'a> {
     /// Tile-local geometry, laid out as in [`TileFeature::parts`].
     pub parts: Vec<Vec<[i32; 2]>>,
     /// The feature's attributes, shared by all of its pieces.
-    pub attributes: &'a [(String, String)],
+    pub attributes: &'a [(String, AttrValue)],
 }
 
 impl RenderedFeature<'_> {
@@ -374,7 +374,7 @@ impl<'a> Renderer<'a> {
     /// Attributes for `feature`: `class` (the raw OSM value of its layer's
     /// key, falling back to the parsed kind) followed by the configured
     /// tags.
-    pub fn attributes(&self, feature: &Feature) -> Vec<(String, String)> {
+    pub fn attributes(&self, feature: &Feature) -> Vec<(String, AttrValue)> {
         let tags: Vec<(&str, &str)> = self.tag_store.resolve_tags(&feature.tags).collect();
         let layer = feature.kind.layer();
         // The water layer is fed by three keys; every other layer by the
@@ -389,14 +389,14 @@ impl<'a> Renderer<'a> {
             .find_map(|k| lookup(k))
             .or_else(|| lookup(layer.as_str()))
             .unwrap_or(feature.kind.class_name());
-        let mut out = vec![("class".to_string(), class.to_string())];
+        let mut out = vec![("class".to_string(), AttrValue::from(class))];
         for (k, v) in &tags {
             let keep = match self.config.attributes {
                 AttributeMode::Curated => is_curated_attribute(k),
                 AttributeMode::All => *k != "class",
             };
             if keep {
-                out.push(((*k).to_string(), (*v).to_string()));
+                out.push(((*k).to_string(), AttrValue::from(*v)));
             }
         }
         out
@@ -553,7 +553,7 @@ impl<'a> Renderer<'a> {
 
 struct TileContext {
     id: Option<u64>,
-    attributes: Vec<(String, String)>,
+    attributes: Vec<(String, AttrValue)>,
     layer: Layer,
     importance: u8,
 }
@@ -658,12 +658,12 @@ mod tests {
         tags: &[(&str, &str)],
         store: &TagStore,
     ) -> Feature {
-        Feature {
-            id: OsmId::way(7),
+        Feature::new(
+            OsmId::way(7),
             kind,
             geometry,
-            tags: store.intern_tags(tags.iter().copied(), &TagRetention::All),
-        }
+            store.intern_tags(tags.iter().copied(), &TagRetention::All),
+        )
     }
 
     /// An owned [`RenderedFeature`].
@@ -733,8 +733,8 @@ mod tests {
         assert_eq!(
             r.feature.attributes,
             [
-                ("class".to_string(), "cafe".to_string()),
-                ("name".to_string(), "Blue Bottle".to_string())
+                ("class".to_string(), AttrValue::from("cafe")),
+                ("name".to_string(), AttrValue::from("Blue Bottle"))
             ],
             "curated attributes only"
         );
@@ -855,7 +855,7 @@ mod tests {
                 .feature
                 .attributes
                 .iter()
-                .any(|(k, v)| k == "admin_level" && v == "4")
+                .any(|(k, v)| k == "admin_level" && v.as_str() == Some("4"))
         );
     }
 
@@ -955,15 +955,15 @@ mod tests {
     #[test]
     fn empty_tags_still_get_a_class() {
         let store = TagStore::new();
-        let f = Feature {
-            id: OsmId::node(1),
-            kind: FeatureKind::Amenity(AmenityKind::Bank),
-            geometry: Geometry::Point(Point::new(0.0, 0.0)),
-            tags: Tags::new(),
-        };
+        let f = Feature::new(
+            OsmId::node(1),
+            FeatureKind::Amenity(AmenityKind::Bank),
+            Geometry::Point(Point::new(0.0, 0.0)),
+            Tags::new(),
+        );
         let attrs = Renderer::new(&RenderConfig::default(), &store)
             .expect("valid config")
             .attributes(&f);
-        assert_eq!(attrs, [("class".to_string(), "bank".to_string())]);
+        assert_eq!(attrs, [("class".to_string(), AttrValue::from("bank"))]);
     }
 }

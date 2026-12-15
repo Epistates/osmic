@@ -3,7 +3,7 @@
 //! Each layer's columns are the union of its features' attribute keys
 //! (sorted, `class` first), so `--all-tags` output is preserved.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use geo_types::{
     Coord, Geometry as GeoGeometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point,
@@ -14,7 +14,7 @@ use mlt_core::{MltError, PropKind, PropValue, TileLayer as MltLayer};
 
 use crate::encode::{TileEncoder, TileFormat};
 use crate::error::TileError;
-use crate::model::{GeomType, TileFeature, TileLayer, ring_area2};
+use crate::model::{AttrValue, GeomType, TileFeature, TileLayer, ring_area2};
 
 /// MapLibre Tile encoder.
 #[derive(Debug, Clone, Copy, Default)]
@@ -70,6 +70,48 @@ fn geometry(f: &TileFeature) -> Option<GeoGeometry<i32>> {
     }
 }
 
+/// The MLT column type that holds `v`.
+fn natural_kind(v: &AttrValue) -> PropKind {
+    match v {
+        AttrValue::String(_) => PropKind::Str,
+        AttrValue::Float(_) => PropKind::F32,
+        AttrValue::Double(_) => PropKind::F64,
+        AttrValue::Int(_) => PropKind::I64,
+        AttrValue::UInt(_) => PropKind::U64,
+        AttrValue::Bool(_) => PropKind::Bool,
+    }
+}
+
+/// `v` as a value of a column of `kind`: typed when the column has `v`'s
+/// own type, text otherwise (see [`column_kinds`]).
+fn prop_value(v: &AttrValue, kind: PropKind) -> PropValue {
+    match (v, kind) {
+        (AttrValue::Float(f), PropKind::F32) => PropValue::F32(Some(*f)),
+        (AttrValue::Double(d), PropKind::F64) => PropValue::F64(Some(*d)),
+        (AttrValue::Int(i), PropKind::I64) => PropValue::I64(Some(*i)),
+        (AttrValue::UInt(u), PropKind::U64) => PropValue::U64(Some(*u)),
+        (AttrValue::Bool(b), PropKind::Bool) => PropValue::Bool(Some(*b)),
+        _ => PropValue::Str(Some(v.to_string().into())),
+    }
+}
+
+/// The layer's columns: the union of its features' attribute keys, `class`
+/// first and the rest sorted. A column takes its values' type; a key whose
+/// values differ in type across the layer becomes a string column, since an
+/// MLT column has one type.
+fn column_kinds(layer: &TileLayer) -> Vec<(&str, PropKind)> {
+    let mut kinds: BTreeMap<&str, PropKind> = BTreeMap::new();
+    for (k, v) in layer.features.iter().flat_map(|f| &f.attributes) {
+        let kind = natural_kind(v);
+        let slot = kinds.entry(k.as_str()).or_insert(kind);
+        if *slot != kind {
+            *slot = PropKind::Str;
+        }
+    }
+    let class = kinds.remove("class").unwrap_or(PropKind::Str);
+    std::iter::once(("class", class)).chain(kinds).collect()
+}
+
 impl TileEncoder for MltEncoder {
     fn format(&self) -> TileFormat {
         TileFormat::Mlt
@@ -82,19 +124,13 @@ impl TileEncoder for MltEncoder {
                 tile: format!("layer {}", layer.name),
                 message: e.to_string(),
             };
-            let mut keys: BTreeSet<&str> = layer
-                .features
-                .iter()
-                .flat_map(|f| f.attributes.iter().map(|(k, _)| k.as_str()))
-                .collect();
-            keys.remove("class");
-            let columns: Vec<&str> = std::iter::once("class").chain(keys).collect();
+            let columns = column_kinds(layer);
 
             let mut builder =
                 MltLayer::builder(layer.name.as_str(), layer.extent).map_err(encode_err)?;
             let column_keys = columns
                 .iter()
-                .map(|name| builder.add_property(*name, PropKind::Str))
+                .map(|(name, kind)| builder.add_property(*name, *kind))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(encode_err)?;
             for f in &layer.features {
@@ -104,8 +140,8 @@ impl TileEncoder for MltEncoder {
                 let mut row = builder.feature(geometry);
                 row.id(f.id);
                 for (k, v) in &f.attributes {
-                    if let Some(i) = columns.iter().position(|c| c == k) {
-                        row.property(column_keys[i], PropValue::Str(Some(v.as_str().into())))
+                    if let Some(i) = columns.iter().position(|(c, _)| c == k) {
+                        row.property(column_keys[i], prop_value(v, columns[i].1))
                             .map_err(encode_err)?;
                     }
                 }
@@ -137,7 +173,7 @@ mod tests {
             parts,
             attributes: attrs
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), AttrValue::from(*v)))
                 .collect(),
         };
         let layer = TileLayer {
@@ -202,5 +238,65 @@ mod tests {
             })
             .expect("polygon survives");
         assert_eq!(polygon.interiors().len(), 1);
+    }
+
+    #[test]
+    fn typed_attributes_get_typed_columns_and_mixed_ones_fall_back_to_text() {
+        let f = |attrs: Vec<(&str, AttrValue)>| TileFeature {
+            id: None,
+            geom_type: GeomType::Point,
+            parts: vec![vec![[1, 1]]],
+            attributes: attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        };
+        let layer = TileLayer {
+            name: "t".into(),
+            extent: 4096,
+            features: vec![
+                f(vec![
+                    ("class", "a".into()),
+                    ("lanes", AttrValue::Int(-2)),
+                    ("pop", AttrValue::UInt(u64::MAX)),
+                    ("w", AttrValue::Float(1.5)),
+                    ("area", AttrValue::Double(2.25)),
+                    ("oneway", AttrValue::Bool(true)),
+                    ("mixed", AttrValue::Int(3)),
+                ]),
+                f(vec![("oneway", false.into()), ("mixed", "x".into())]),
+            ],
+        };
+        let bytes = MltEncoder.encode(&[layer]).expect("encodes");
+        let mut parser = mlt_core::Parser::default();
+        let mut decoder = mlt_core::Decoder::default();
+        let decoded = parser
+            .parse_layers(&bytes)
+            .expect("parses")
+            .into_iter()
+            .next()
+            .and_then(|l| l.into_tile(&mut decoder).expect("decodes"))
+            .expect("tag 0x01 layer");
+        assert_eq!(
+            decoded.property_names(),
+            ["class", "area", "lanes", "mixed", "oneway", "pop", "w"]
+        );
+        let features = decoded.features();
+        assert_eq!(
+            features[0].properties(),
+            [
+                PropValue::Str(Some("a".into())),
+                PropValue::F64(Some(2.25)),
+                // The MLT encoder narrows an integer column to the smallest
+                // type that holds every value.
+                PropValue::I32(Some(-2)),
+                PropValue::Str(Some("3".into())),
+                PropValue::Bool(Some(true)),
+                PropValue::U64(Some(u64::MAX)),
+                PropValue::F32(Some(1.5)),
+            ]
+        );
+        assert_eq!(features[1].properties()[4], PropValue::Bool(Some(false)));
+        assert_eq!(
+            features[1].properties()[3],
+            PropValue::Str(Some("x".into()))
+        );
     }
 }

@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use osmic_core::Color;
 use serde_json::{Map, Value as Json};
 
-use crate::error::StyleError;
+use crate::error::{StyleError, StyleWarning};
 use crate::expr::Expr;
 use crate::property::{
     Alignment, LineCap, LineJoin, Property, PropertyValue, SymbolPlacement, TextAnchor,
@@ -608,7 +608,7 @@ impl Style {
     /// [`Style::from_value_lenient`] to load styles that use constructs
     /// this crate does not implement.
     pub fn from_value(json: &Json) -> Result<Self, StyleError> {
-        Self::parse(json, &mut Sink(None))
+        Self::parse(json, &mut Sink::strict())
     }
 
     /// Parse a style from JSON text, skipping what is not supported.
@@ -633,15 +633,15 @@ impl Style {
     /// version other than 8, an unknown layer type) is still an error. The
     /// parsed style round-trips through [`Style::to_value`] like a strict
     /// one; the warnings are the only record of what was left out.
-    pub fn from_json_lenient(text: &str) -> Result<(Self, Vec<StyleError>), StyleError> {
+    pub fn from_json_lenient(text: &str) -> Result<(Self, Vec<StyleWarning>), StyleError> {
         let json: Json = serde_json::from_str(text).map_err(|e| StyleError::Json(e.to_string()))?;
         Self::from_value_lenient(&json)
     }
 
     /// [`Style::from_json_lenient`] for a JSON value.
-    pub fn from_value_lenient(json: &Json) -> Result<(Self, Vec<StyleError>), StyleError> {
+    pub fn from_value_lenient(json: &Json) -> Result<(Self, Vec<StyleWarning>), StyleError> {
         let mut warnings = Vec::new();
-        let style = Self::parse(json, &mut Sink(Some(&mut warnings)))?;
+        let style = Self::parse(json, &mut Sink::lenient(&mut warnings))?;
         Ok((style, warnings))
     }
 
@@ -833,13 +833,23 @@ impl Style {
 impl Layer {
     /// Parse one layer object found at `path`.
     pub fn from_json(json: &Json, path: &str) -> Result<Self, StyleError> {
-        Self::parse(json, path, &mut Sink(None))?
+        Self::parse(json, path, &mut Sink::strict())?
             .ok_or_else(|| StyleError::invalid(path, "layer dropped"))
     }
 
     /// `None`: the layer uses a construct that cannot be skipped and the
     /// sink is lenient, so it is dropped (the warning is already recorded).
     fn parse(json: &Json, path: &str, sink: &mut Sink<'_>) -> Result<Option<Self>, StyleError> {
+        let parsed = Self::parse_layer(json, path, sink);
+        sink.layer = None;
+        parsed
+    }
+
+    fn parse_layer(
+        json: &Json,
+        path: &str,
+        sink: &mut Sink<'_>,
+    ) -> Result<Option<Self>, StyleError> {
         let obj = json
             .as_object()
             .ok_or_else(|| StyleError::invalid(path, "a layer must be an object"))?;
@@ -863,6 +873,7 @@ impl Layer {
         };
         let id =
             get_str("id")?.ok_or_else(|| StyleError::invalid(&format!("{path}.id"), "missing"))?;
+        sink.layer = Some(id.clone());
         let ty = get_str("type")?
             .ok_or_else(|| StyleError::invalid(&format!("{path}.type"), "missing"))?;
         for key in obj.keys() {
@@ -1032,15 +1043,35 @@ fn write_props(kind: &LayerKind, layout: &mut JsonMap, paint: &mut JsonMap) {
 
 /// Collects what a lenient parse skipped; strict (`None`) parses fail on
 /// the first unsupported construct instead.
-struct Sink<'a>(Option<&'a mut Vec<StyleError>>);
+struct Sink<'a> {
+    warnings: Option<&'a mut Vec<StyleWarning>>,
+    /// The id of the layer being parsed, once known.
+    layer: Option<String>,
+}
+
+impl<'a> Sink<'a> {
+    fn strict() -> Self {
+        Self {
+            warnings: None,
+            layer: None,
+        }
+    }
+
+    fn lenient(warnings: &'a mut Vec<StyleWarning>) -> Self {
+        Self {
+            warnings: Some(warnings),
+            layer: None,
+        }
+    }
+}
 
 impl Sink<'_> {
     /// Skip `error` if it is an unsupported construct and the parse is
     /// lenient (recording it); otherwise fail with it.
     fn tolerate(&mut self, error: StyleError) -> Result<(), StyleError> {
-        match (&mut self.0, &error) {
+        match (&mut self.warnings, &error) {
             (Some(warnings), StyleError::Unsupported { .. }) => {
-                warnings.push(error);
+                warnings.push(StyleWarning::new(self.layer.clone(), error));
                 Ok(())
             }
             _ => Err(error),
@@ -1073,7 +1104,7 @@ fn parse_source(src: &Json, path: &str, sink: &mut Sink<'_>) -> Result<Option<Js
     loop {
         match VectorSource::from_json(&src, path) {
             Ok(_) => return Ok(Some(src)),
-            Err(e @ StyleError::Unsupported { kind, .. }) if sink.0.is_some() => {
+            Err(e @ StyleError::Unsupported { kind, .. }) if sink.warnings.is_some() => {
                 let property = (kind == "source property")
                     .then(|| e.construct().map(str::to_string))
                     .flatten();
@@ -1429,7 +1460,7 @@ mod tests {
         assert!(Style::from_value(&d).is_err());
     }
 
-    fn lenient(d: &Json) -> (Style, Vec<StyleError>) {
+    fn lenient(d: &Json) -> (Style, Vec<StyleWarning>) {
         Style::from_value_lenient(d).expect("lenient parse")
     }
 
@@ -1489,7 +1520,27 @@ mod tests {
         assert!(style.sources.get("dem").is_none());
         assert!(style.sources["s"].get("promoteId").is_none());
 
-        let mut got: Vec<&str> = warnings.iter().filter_map(StyleError::construct).collect();
+        // Warnings inside a layer name it; top-level ones do not.
+        let layer_of = |construct: &str| {
+            warnings
+                .iter()
+                .find(|w| w.error.construct() == Some(construct))
+                .map(|w| w.layer.as_deref())
+        };
+        assert_eq!(layer_of("concat"), Some(Some("props")));
+        assert_eq!(layer_of("line-blur"), Some(Some("line")));
+        assert_eq!(layer_of("raster"), Some(Some("raster")));
+        assert_eq!(layer_of("terrain"), Some(None));
+        let concat = warnings
+            .iter()
+            .find(|w| w.error.construct() == Some("concat"))
+            .expect("warning");
+        assert!(concat.to_string().ends_with("(layer `props`)"), "{concat}");
+
+        let mut got: Vec<&str> = warnings
+            .iter()
+            .filter_map(|w| w.error.construct())
+            .collect();
         got.sort_unstable();
         let mut want = [
             "terrain",

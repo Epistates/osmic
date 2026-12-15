@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 
-use crate::model::{GeomType, TileFeature, TileLayer, ring_area2};
+use crate::model::{AttrValue, GeomType, TileFeature, TileLayer, ring_area2};
 use crate::proto::{
     put_bytes_field, put_message, put_packed_varints, put_varint_field, zigzag_encode32,
+    zigzag_encode64,
 };
 
 const CMD_MOVE_TO: u32 = 1;
@@ -78,6 +79,51 @@ pub fn encode_geometry(feature: &TileFeature, out: &mut Vec<u64>) {
     }
 }
 
+/// What makes two attribute values the same entry in a layer's value table:
+/// the same type and the same bits (so `0.0` and `-0.0`, or two NaNs with
+/// different payloads, stay distinct and round-trip exactly).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ValueKey<'a> {
+    String(&'a str),
+    Float(u32),
+    Double(u64),
+    Int(i64),
+    UInt(u64),
+    Bool(bool),
+}
+
+impl<'a> ValueKey<'a> {
+    fn of(v: &'a AttrValue) -> Self {
+        match v {
+            AttrValue::String(s) => Self::String(s),
+            AttrValue::Float(f) => Self::Float(f.to_bits()),
+            AttrValue::Double(d) => Self::Double(d.to_bits()),
+            AttrValue::Int(i) => Self::Int(*i),
+            AttrValue::UInt(u) => Self::UInt(*u),
+            AttrValue::Bool(b) => Self::Bool(*b),
+        }
+    }
+}
+
+/// Append a `Value` message (MVT 2.1 §4.4.2) for `v` to `out`.
+fn put_value(out: &mut Vec<u8>, v: ValueKey<'_>) {
+    match v {
+        ValueKey::String(s) => put_bytes_field(out, 1, s.as_bytes()),
+        ValueKey::Float(bits) => {
+            out.push((2 << 3) | 5);
+            out.extend_from_slice(&bits.to_le_bytes());
+        }
+        ValueKey::Double(bits) => {
+            out.push((3 << 3) | 1);
+            out.extend_from_slice(&bits.to_le_bytes());
+        }
+        // `sint_value`: zigzag keeps small negatives short.
+        ValueKey::Int(i) => put_varint_field(out, 6, zigzag_encode64(i)),
+        ValueKey::UInt(u) => put_varint_field(out, 5, u),
+        ValueKey::Bool(b) => put_varint_field(out, 7, u64::from(b)),
+    }
+}
+
 /// Encode layers into an MVT tile. Empty layers are omitted; returns an
 /// empty vector if nothing remains.
 pub fn encode_tile(layers: &[TileLayer]) -> Vec<u8> {
@@ -103,9 +149,9 @@ pub fn encode_tile(layers: &[TileLayer]) -> Vec<u8> {
             put_varint_field(buf, 15, 2); // version
             put_bytes_field(buf, 1, layer.name.as_bytes());
             let mut keys: Vec<&str> = Vec::new();
-            let mut values: Vec<&str> = Vec::new();
+            let mut values: Vec<ValueKey<'_>> = Vec::new();
             let mut key_index: HashMap<&str, u32> = HashMap::new();
-            let mut value_index: HashMap<&str, u32> = HashMap::new();
+            let mut value_index: HashMap<ValueKey<'_>, u32> = HashMap::new();
             for (f, span) in &encoded {
                 let mut tags = Vec::with_capacity(f.attributes.len() * 2);
                 for (k, v) in &f.attributes {
@@ -113,8 +159,9 @@ pub fn encode_tile(layers: &[TileLayer]) -> Vec<u8> {
                         keys.push(k);
                         keys.len() as u32 - 1
                     });
-                    let vi = *value_index.entry(v).or_insert_with(|| {
-                        values.push(v);
+                    let value = ValueKey::of(v);
+                    let vi = *value_index.entry(value).or_insert_with(|| {
+                        values.push(value);
                         values.len() as u32 - 1
                     });
                     tags.push(u64::from(ki));
@@ -133,7 +180,7 @@ pub fn encode_tile(layers: &[TileLayer]) -> Vec<u8> {
                 put_bytes_field(buf, 3, k.as_bytes());
             }
             for v in values {
-                put_message(buf, 4, |vb| put_bytes_field(vb, 1, v.as_bytes()));
+                put_message(buf, 4, |vb| put_value(vb, v));
             }
             put_varint_field(buf, 5, u64::from(layer.extent));
         });
@@ -215,6 +262,64 @@ mod tests {
         let tables = crate::mvt_decode::layer_tables(&tile).expect("valid");
         assert_eq!(tables[0].keys, ["class", "name"]);
         assert_eq!(tables[0].values, ["cafe", "A", "B"]);
+    }
+
+    #[test]
+    fn typed_values_round_trip_and_are_deduplicated_by_type() {
+        let values = [
+            AttrValue::String("1".into()),
+            AttrValue::Int(1),
+            AttrValue::Int(-3),
+            AttrValue::Int(i64::MIN),
+            AttrValue::UInt(1),
+            AttrValue::UInt(u64::MAX),
+            AttrValue::Float(1.5),
+            AttrValue::Double(1.0),
+            AttrValue::Double(-0.0),
+            AttrValue::Bool(true),
+            AttrValue::Bool(false),
+        ];
+        let feature = |attrs: Vec<(String, AttrValue)>| TileFeature {
+            attributes: attrs,
+            ..point(vec![vec![[1, 1]]])
+        };
+        let named = |vs: &[AttrValue]| {
+            vs.iter()
+                .enumerate()
+                .map(|(i, v)| (format!("k{i}"), v.clone()))
+                .collect::<Vec<_>>()
+        };
+        let tile = encode_tile(&[TileLayer {
+            name: "t".into(),
+            extent: 4096,
+            // The second feature repeats every value: no new table entries.
+            features: vec![feature(named(&values)), feature(named(&values))],
+        }]);
+        let layers = crate::mvt_decode::decode_layers(&tile).expect("valid");
+        for f in &layers[0].features {
+            assert_eq!(f.attributes, named(&values));
+        }
+        let tables = crate::mvt_decode::layer_tables(&tile).expect("valid");
+        assert_eq!(tables[0].values.len(), values.len(), "one entry per type");
+    }
+
+    #[test]
+    fn numeric_and_boolean_values_use_their_mvt_types() {
+        let mut out = Vec::new();
+        put_value(&mut out, ValueKey::of(&AttrValue::Int(-3)));
+        assert_eq!(out, [(6 << 3), 5], "sint_value, zigzag");
+        out.clear();
+        put_value(&mut out, ValueKey::of(&AttrValue::UInt(7)));
+        assert_eq!(out, [(5 << 3), 7], "uint_value");
+        out.clear();
+        put_value(&mut out, ValueKey::of(&AttrValue::Bool(true)));
+        assert_eq!(out, [(7 << 3), 1], "bool_value");
+        out.clear();
+        put_value(&mut out, ValueKey::of(&AttrValue::Float(1.5)));
+        assert_eq!(out[0], (2 << 3) | 5, "float_value, fixed32");
+        out.clear();
+        put_value(&mut out, ValueKey::of(&AttrValue::Double(1.5)));
+        assert_eq!(out[0], (3 << 3) | 1, "double_value, fixed64");
     }
 
     #[test]

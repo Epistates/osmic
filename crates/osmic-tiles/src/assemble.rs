@@ -173,7 +173,7 @@ mod tests {
             parts: vec![vec![[x, x]]],
             attributes: vec![(
                 "name".into(),
-                format!("feature number {id} with a long name"),
+                format!("feature number {id} with a long name").into(),
             )],
         }
     }

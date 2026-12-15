@@ -4,6 +4,127 @@
 //! [`TileFeature`]s, the generator's external sort stores them, and the
 //! MVT/MLT encoders and the MVT decoder consume or produce them.
 
+use std::fmt;
+
+/// A feature attribute value with the type it has in the tile.
+///
+/// Keeping the type lets style filters compare numbers with numbers and
+/// booleans with booleans, as MapLibre does. [`fmt::Display`] gives the
+/// value's text (`1.5`, `-3`, `true`).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum AttrValue {
+    /// `string_value`.
+    String(String),
+    /// `float_value`.
+    Float(f32),
+    /// `double_value`.
+    Double(f64),
+    /// `int_value` or `sint_value`.
+    Int(i64),
+    /// `uint_value`.
+    UInt(u64),
+    /// `bool_value`.
+    Bool(bool),
+}
+
+impl AttrValue {
+    /// The string, if this is a string value.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The value as a double, if it is numeric (64-bit integers beyond
+    /// 2^53 lose precision, as in JavaScript).
+    pub fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Float(v) => Some(f64::from(v)),
+            Self::Double(v) => Some(v),
+            Self::Int(v) => Some(v as f64),
+            Self::UInt(v) => Some(v as f64),
+            Self::String(_) | Self::Bool(_) => None,
+        }
+    }
+
+    /// The boolean, if this is a boolean value.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for AttrValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::String(s) => f.write_str(s),
+            Self::Float(v) => write!(f, "{v}"),
+            Self::Double(v) => write!(f, "{v}"),
+            Self::Int(v) => write!(f, "{v}"),
+            Self::UInt(v) => write!(f, "{v}"),
+            Self::Bool(v) => write!(f, "{v}"),
+        }
+    }
+}
+
+impl From<String> for AttrValue {
+    fn from(s: String) -> Self {
+        Self::String(s)
+    }
+}
+
+impl From<&str> for AttrValue {
+    fn from(s: &str) -> Self {
+        Self::String(s.to_string())
+    }
+}
+
+impl From<f64> for AttrValue {
+    fn from(v: f64) -> Self {
+        Self::Double(v)
+    }
+}
+
+impl From<i64> for AttrValue {
+    fn from(v: i64) -> Self {
+        Self::Int(v)
+    }
+}
+
+impl From<bool> for AttrValue {
+    fn from(v: bool) -> Self {
+        Self::Bool(v)
+    }
+}
+
+impl From<f32> for AttrValue {
+    fn from(v: f32) -> Self {
+        Self::Float(v)
+    }
+}
+
+impl From<i32> for AttrValue {
+    fn from(v: i32) -> Self {
+        Self::Int(i64::from(v))
+    }
+}
+
+impl From<u32> for AttrValue {
+    fn from(v: u32) -> Self {
+        Self::UInt(u64::from(v))
+    }
+}
+
+impl From<u64> for AttrValue {
+    fn from(v: u64) -> Self {
+        Self::UInt(v)
+    }
+}
+
 /// The three vector-tile geometry types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -39,7 +160,7 @@ impl GeomType {
 ///   positive surveyor-formula area (clockwise on screen) starts a new
 ///   polygon; negative rings are holes of the preceding exterior — the MVT
 ///   2.1 convention.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TileFeature {
     /// Feature id, if any.
@@ -48,12 +169,12 @@ pub struct TileFeature {
     pub geom_type: GeomType,
     /// Geometry, laid out by type as described above.
     pub parts: Vec<Vec<[i32; 2]>>,
-    /// Attribute keys and values, in order.
-    pub attributes: Vec<(String, String)>,
+    /// Attribute keys and typed values, in order.
+    pub attributes: Vec<(String, AttrValue)>,
 }
 
 /// One layer of a tile.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TileLayer {
     /// Layer name (its id in styles).
@@ -70,7 +191,7 @@ impl TileFeature {
         id: Option<u64>,
         geom_type: GeomType,
         parts: Vec<Vec<[i32; 2]>>,
-        attributes: Vec<(String, String)>,
+        attributes: Vec<(String, AttrValue)>,
     ) -> Self {
         Self {
             id,

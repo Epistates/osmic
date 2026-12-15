@@ -23,6 +23,7 @@ pub use sparse::{NodeRun, SealedNodeRun, SparseNodeIndex};
 use osmic_core::{FixedCoord, NodeLocationStore};
 
 /// Either kind of node store, for callers that choose at runtime.
+#[non_exhaustive]
 pub enum NodeIndex {
     /// A read-only [`SparseNodeIndex`] built from the input.
     Sparse(SparseNodeIndex),

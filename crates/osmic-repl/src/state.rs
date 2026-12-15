@@ -9,11 +9,12 @@ use crate::error::{ReplError, snippet};
 
 /// Where a dataset stands in a replication stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReplicationState {
     /// Sequence number of the last diff the data includes.
     pub sequence: u64,
-    /// ISO-8601 timestamp of the sequence (`2026-10-08T12:00:00Z`), if known.
-    pub timestamp: Option<String>,
+    /// The instant of the sequence, to whole seconds, if known.
+    pub timestamp: Option<jiff::Timestamp>,
     /// Replication base URL (directory containing `state.txt`).
     pub base_url: String,
 }
@@ -38,6 +39,23 @@ pub fn sequence_path(sequence: u64) -> Result<String, ReplError> {
 }
 
 impl ReplicationState {
+    /// The state at `sequence` of the stream under `base_url`, with no
+    /// timestamp (set [`timestamp`](Self::timestamp) if it is known).
+    pub fn new(sequence: u64, base_url: impl Into<String>) -> Self {
+        Self {
+            sequence,
+            timestamp: None,
+            base_url: base_url.into(),
+        }
+    }
+
+    /// This state with `timestamp` (truncated to whole seconds).
+    #[must_use]
+    pub fn with_timestamp(mut self, timestamp: jiff::Timestamp) -> Self {
+        self.timestamp = Some(whole_seconds(timestamp));
+        self
+    }
+
     /// URL of the diff that follows this state.
     ///
     /// # Errors
@@ -58,9 +76,8 @@ impl ReplicationState {
 
     /// Parse a server `state.txt`, recording `base_url` as its source.
     ///
-    /// Unknown keys are ignored. The timestamp is kept in the canonical
-    /// `YYYY-MM-DDTHH:MM:SSZ` form; one that is not a valid instant is
-    /// dropped.
+    /// Unknown keys are ignored. The timestamp is kept to whole seconds; one
+    /// that is not a valid instant is dropped.
     ///
     /// # Errors
     ///
@@ -85,8 +102,12 @@ impl ReplicationState {
                 // Properties files escape ':' as '\:'. A timestamp that is
                 // not a valid instant is dropped rather than trusted.
                 "timestamp" => {
-                    timestamp =
-                        parse_iso8601(&v.trim().replace("\\:", ":")).and_then(format_iso8601);
+                    timestamp = v
+                        .trim()
+                        .replace("\\:", ":")
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                        .map(whole_seconds);
                 }
                 _ => {}
             }
@@ -103,15 +124,24 @@ impl ReplicationState {
     pub fn to_state_txt(&self) -> String {
         let mut s = format!("sequenceNumber={}\n", self.sequence);
         if let Some(t) = &self.timestamp {
-            s.push_str(&format!("timestamp={}\n", t.replace(':', "\\:")));
+            s.push_str(&format!(
+                "timestamp={}\n",
+                t.to_string().replace(':', "\\:")
+            ));
         }
         s
     }
 
     /// Seconds since the Unix epoch for the state's timestamp.
     pub fn unix_timestamp(&self) -> Option<i64> {
-        parse_iso8601(self.timestamp.as_deref()?)
+        self.timestamp.map(|t| t.as_second())
     }
+}
+
+/// `t` without its sub-second part (replication timestamps are whole
+/// seconds; the header stores them as such).
+fn whole_seconds(t: jiff::Timestamp) -> jiff::Timestamp {
+    jiff::Timestamp::from_second(t.as_second()).unwrap_or(t)
 }
 
 /// Seconds since the Unix epoch for an RFC 3339 instant such as
@@ -138,11 +168,7 @@ mod tests {
         assert_eq!(sequence_path(0).expect("ok"), "000/000/000");
         assert_eq!(sequence_path(6_123_456).expect("ok"), "006/123/456");
         assert!(sequence_path(1_000_000_000).is_err());
-        let s = ReplicationState {
-            sequence: 4_999_999,
-            timestamp: None,
-            base_url: "https://example.org/replication/minute/".into(),
-        };
+        let s = ReplicationState::new(4_999_999, "https://example.org/replication/minute/");
         assert_eq!(
             s.next_diff_url().expect("ok"),
             "https://example.org/replication/minute/005/000/000.osc.gz"
@@ -154,7 +180,10 @@ mod tests {
         let text = "#Wed Oct 08 12:00:02 UTC 2026\nsequenceNumber=6123456\ntimestamp=2026-10-08T12\\:00\\:00Z\n";
         let s = ReplicationState::parse_state_txt(text, "https://x").expect("valid");
         assert_eq!(s.sequence, 6_123_456);
-        assert_eq!(s.timestamp.as_deref(), Some("2026-10-08T12:00:00Z"));
+        assert_eq!(
+            s.timestamp.map(|t| t.to_string()).as_deref(),
+            Some("2026-10-08T12:00:00Z")
+        );
         assert_eq!(
             ReplicationState::parse_state_txt(&s.to_state_txt(), "https://x").expect("ok"),
             s
@@ -188,7 +217,10 @@ mod tests {
             "u",
         )
         .expect("valid");
-        assert_eq!(s.timestamp.as_deref(), Some("2026-10-08T12:00:00Z"));
+        assert_eq!(
+            s.timestamp.map(|t| t.to_string()).as_deref(),
+            Some("2026-10-08T12:00:00Z")
+        );
         // Header timestamps beyond the representable range are unknown,
         // not formatted into a string that cannot be parsed back.
         assert_eq!(format_iso8601(i64::MAX), None);

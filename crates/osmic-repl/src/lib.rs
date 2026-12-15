@@ -232,7 +232,9 @@ pub fn update_pbf(
         })?;
     let from = ReplicationState {
         sequence,
-        timestamp: header.replication_timestamp.and_then(state::format_iso8601),
+        timestamp: header
+            .replication_timestamp
+            .and_then(|t| jiff::Timestamp::from_second(t).ok()),
         base_url: base_url.clone(),
     };
 
@@ -301,7 +303,7 @@ pub fn update_pbf(
         None => ReplicationState {
             sequence: applied,
             timestamp: (applied == latest.sequence)
-                .then(|| latest.timestamp.clone())
+                .then_some(latest.timestamp)
                 .flatten(),
             base_url: base_url.clone(),
         },

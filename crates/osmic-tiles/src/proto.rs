@@ -131,8 +131,16 @@ pub fn zigzag_decode32(n: u32) -> i32 {
     ((n >> 1) as i32) ^ -((n & 1) as i32)
 }
 
+pub fn zigzag_decode64(n: u64) -> i64 {
+    ((n >> 1) as i64) ^ -((n & 1) as i64)
+}
+
 pub fn zigzag_encode32(n: i32) -> u32 {
     ((n << 1) ^ (n >> 31)) as u32
+}
+
+pub fn zigzag_encode64(n: i64) -> u64 {
+    ((n << 1) ^ (n >> 63)) as u64
 }
 
 // ── Writer ──────────────────────────────────────────────────────────────────

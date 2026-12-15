@@ -43,6 +43,7 @@ pub enum ChangeAction {
 
 /// A relation member.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Member {
     /// Type of the member object.
     pub osm_type: OsmType,
@@ -50,6 +51,18 @@ pub struct Member {
     pub id: i64,
     /// The member's role; empty if it has none.
     pub role: String,
+}
+
+impl Member {
+    /// A member of type `osm_type` and id `id` with the given role (empty
+    /// for none).
+    pub fn new(osm_type: OsmType, id: i64, role: impl Into<String>) -> Self {
+        Self {
+            osm_type,
+            id,
+            role: role.into(),
+        }
+    }
 }
 
 /// The new state of an object (absent for deletions).
@@ -60,6 +73,7 @@ pub struct Member {
 #[non_exhaustive]
 pub enum Element {
     /// A node.
+    #[non_exhaustive]
     Node {
         /// Node id.
         id: i64,
@@ -71,6 +85,7 @@ pub enum Element {
         meta: Option<ElementMeta>,
     },
     /// A way.
+    #[non_exhaustive]
     Way {
         /// Way id.
         id: i64,
@@ -82,6 +97,7 @@ pub enum Element {
         meta: Option<ElementMeta>,
     },
     /// A relation.
+    #[non_exhaustive]
     Relation {
         /// Relation id.
         id: i64,
@@ -95,6 +111,46 @@ pub enum Element {
 }
 
 impl Element {
+    /// A node without metadata.
+    pub fn node(id: i64, location: FixedCoord, tags: Vec<(String, String)>) -> Self {
+        Self::Node {
+            id,
+            location,
+            tags,
+            meta: None,
+        }
+    }
+
+    /// A way without metadata.
+    pub fn way(id: i64, refs: Vec<i64>, tags: Vec<(String, String)>) -> Self {
+        Self::Way {
+            id,
+            refs,
+            tags,
+            meta: None,
+        }
+    }
+
+    /// A relation without metadata.
+    pub fn relation(id: i64, members: Vec<Member>, tags: Vec<(String, String)>) -> Self {
+        Self::Relation {
+            id,
+            members,
+            tags,
+            meta: None,
+        }
+    }
+
+    /// This element with `meta` as its metadata.
+    #[must_use]
+    pub fn with_meta(mut self, meta: ElementMeta) -> Self {
+        let (Self::Node { meta: m, .. }
+        | Self::Way { meta: m, .. }
+        | Self::Relation { meta: m, .. }) = &mut self;
+        *m = Some(meta);
+        self
+    }
+
     /// The object's typed id.
     pub fn osm_id(&self) -> OsmId {
         match self {
@@ -116,6 +172,7 @@ impl Element {
 
 /// One change from a change file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change {
     /// What happened; [`ChangeAction::Delete`] whenever `element` is `None`.
     pub action: ChangeAction,
@@ -126,6 +183,24 @@ pub struct Change {
     pub version: Option<u32>,
     /// The object after the change; `None` for deletions.
     pub element: Option<Element>,
+}
+
+impl Change {
+    /// A change of `action` to the object `id`, leaving it as `element`
+    /// (`None` for a deletion).
+    pub fn new(
+        action: ChangeAction,
+        id: OsmId,
+        version: Option<u32>,
+        element: Option<Element>,
+    ) -> Self {
+        Self {
+            action,
+            id,
+            version,
+            element,
+        }
+    }
 }
 
 /// Limits applied while reading change files. The defaults are the OSM
@@ -404,13 +479,13 @@ fn meta(a: &Attrs<'_>, element: &str) -> Result<Option<ElementMeta>, ReplError> 
     if version.is_none() && timestamp.is_none() && changeset.is_none() && uid.is_none() {
         return Ok(None);
     }
-    Ok(Some(ElementMeta {
-        version: version.unwrap_or(0),
-        timestamp: timestamp.unwrap_or(0),
-        changeset: changeset.unwrap_or(0),
-        uid: uid.unwrap_or(0),
-        user: user.unwrap_or_default().to_owned(),
-    }))
+    Ok(Some(ElementMeta::new(
+        version.unwrap_or(0),
+        timestamp.unwrap_or(0),
+        changeset.unwrap_or(0),
+        uid.unwrap_or(0),
+        user.unwrap_or_default(),
+    )))
 }
 
 /// Where the parser is in the document.
@@ -690,10 +765,7 @@ mod tests {
                 id: 2,
                 location: FixedCoord::new(0, 0),
                 tags: vec![],
-                meta: Some(ElementMeta {
-                    version: 1,
-                    ..Default::default()
-                }),
+                meta: Some(ElementMeta::new(1, 0, 0, 0, "")),
             })
         );
         assert!(matches!(&c[2].element, Some(Element::Way { refs, .. }) if refs == &[1, 2]));
@@ -777,13 +849,7 @@ mod tests {
         .expect("valid");
         assert_eq!(
             c[0].element.as_ref().and_then(Element::meta),
-            Some(&ElementMeta {
-                version: 3,
-                timestamp: 1_791_460_800,
-                changeset: 99,
-                uid: 5,
-                user: "me & you".into(),
-            })
+            Some(&ElementMeta::new(3, 1_791_460_800, 99, 5, "me & you"))
         );
     }
 

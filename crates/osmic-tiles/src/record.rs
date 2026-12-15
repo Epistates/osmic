@@ -11,8 +11,19 @@
 //! [`TileGenerator::add`]: crate::TileGenerator::add
 //! [`TileGenerator::finish`]: crate::TileGenerator::finish
 
-use crate::model::{GeomType, TileFeature};
-use crate::proto::{DecodeError, Reader, put_varint, zigzag_decode32, zigzag_encode32};
+use crate::model::{AttrValue, GeomType, TileFeature};
+use crate::proto::{
+    DecodeError, Reader, put_varint, zigzag_decode32, zigzag_decode64, zigzag_encode32,
+    zigzag_encode64,
+};
+
+// Value type tags in the attribute part.
+const TAG_STRING: u8 = 0;
+const TAG_FLOAT: u8 = 1;
+const TAG_DOUBLE: u8 = 2;
+const TAG_INT: u8 = 3;
+const TAG_UINT: u8 = 4;
+const TAG_BOOL: u8 = 5;
 
 /// Append the geometry part of a record: id, geometry type and geometry.
 pub(crate) fn encode_geometry(
@@ -42,13 +53,38 @@ pub(crate) fn encode_geometry(
 }
 
 /// Append the attribute part of a record.
-pub(crate) fn encode_attributes(attributes: &[(String, String)], out: &mut Vec<u8>) {
+pub(crate) fn encode_attributes(attributes: &[(String, AttrValue)], out: &mut Vec<u8>) {
     put_varint(out, attributes.len() as u64);
     for (k, v) in attributes {
         put_varint(out, k.len() as u64);
         out.extend_from_slice(k.as_bytes());
-        put_varint(out, v.len() as u64);
-        out.extend_from_slice(v.as_bytes());
+        match v {
+            AttrValue::String(s) => {
+                out.push(TAG_STRING);
+                put_varint(out, s.len() as u64);
+                out.extend_from_slice(s.as_bytes());
+            }
+            AttrValue::Float(f) => {
+                out.push(TAG_FLOAT);
+                out.extend_from_slice(&f.to_bits().to_le_bytes());
+            }
+            AttrValue::Double(d) => {
+                out.push(TAG_DOUBLE);
+                out.extend_from_slice(&d.to_bits().to_le_bytes());
+            }
+            AttrValue::Int(i) => {
+                out.push(TAG_INT);
+                put_varint(out, zigzag_encode64(*i));
+            }
+            AttrValue::UInt(u) => {
+                out.push(TAG_UINT);
+                put_varint(out, *u);
+            }
+            AttrValue::Bool(b) => {
+                out.push(TAG_BOOL);
+                out.push(u8::from(*b));
+            }
+        }
     }
 }
 
@@ -99,7 +135,23 @@ pub(crate) fn decode(data: &[u8]) -> Result<TileFeature, DecodeError> {
     };
     for _ in 0..n_attrs {
         let k = string(&mut r)?;
-        let v = string(&mut r)?;
+        let v = match byte(&mut r)? {
+            TAG_STRING => AttrValue::String(string(&mut r)?),
+            TAG_FLOAT => {
+                let b = r.bytes(4)?;
+                AttrValue::Float(f32::from_bits(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
+            }
+            TAG_DOUBLE => {
+                let b = r.bytes(8)?;
+                let mut a = [0u8; 8];
+                a.copy_from_slice(b);
+                AttrValue::Double(f64::from_bits(u64::from_le_bytes(a)))
+            }
+            TAG_INT => AttrValue::Int(zigzag_decode64(r.varint()?)),
+            TAG_UINT => AttrValue::UInt(r.varint()?),
+            TAG_BOOL => AttrValue::Bool(byte(&mut r)? != 0),
+            _ => return Err(invalid("attribute value type")),
+        };
         attributes.push((k, v));
     }
     Ok(TileFeature {
@@ -133,6 +185,11 @@ mod tests {
             attributes: vec![
                 ("class".into(), "grass".into()),
                 ("name".into(), "Ünïcode ✓".into()),
+                ("lanes".into(), AttrValue::Int(-3)),
+                ("pop".into(), AttrValue::UInt(u64::MAX)),
+                ("width".into(), AttrValue::Float(1.5)),
+                ("area".into(), AttrValue::Double(-2.25e300)),
+                ("oneway".into(), AttrValue::Bool(true)),
             ],
         }
     }
