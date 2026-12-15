@@ -9,8 +9,15 @@ use crate::error::StyleError;
 use crate::expr::{Expr, is_expression};
 use crate::value::{EvalContext, Value, ValueRef, number_json};
 
+mod sealed {
+    pub trait Sealed {}
+}
+
 /// A Rust type a style property can hold.
-pub trait PropertyValue: Sized + Clone + PartialEq + std::fmt::Debug {
+///
+/// Sealed: it is implemented for the types the style spec defines
+/// properties of, and cannot be implemented outside this crate.
+pub trait PropertyValue: sealed::Sealed + Sized + Clone + PartialEq + std::fmt::Debug {
     /// Name used in error messages.
     const TYPE_NAME: &'static str;
 
@@ -195,6 +202,8 @@ pub(crate) fn eval_or<T: PropertyValue>(
     }
 }
 
+impl sealed::Sealed for f64 {}
+
 impl PropertyValue for f64 {
     const INTERPOLATABLE: bool = true;
     const TYPE_NAME: &'static str = "number";
@@ -217,6 +226,8 @@ impl PropertyValue for f64 {
     }
 }
 
+impl sealed::Sealed for bool {}
+
 impl PropertyValue for bool {
     const TYPE_NAME: &'static str = "boolean";
 
@@ -235,6 +246,8 @@ impl PropertyValue for bool {
         }
     }
 }
+
+impl sealed::Sealed for String {}
 
 impl PropertyValue for String {
     const TYPE_NAME: &'static str = "string";
@@ -256,6 +269,8 @@ impl PropertyValue for String {
         }
     }
 }
+
+impl sealed::Sealed for Color {}
 
 impl PropertyValue for Color {
     const INTERPOLATABLE: bool = true;
@@ -288,6 +303,8 @@ impl PropertyValue for Color {
     }
 }
 
+impl sealed::Sealed for Vec<f64> {}
+
 impl PropertyValue for Vec<f64> {
     const TYPE_NAME: &'static str = "array of numbers";
 
@@ -319,6 +336,8 @@ impl PropertyValue for Vec<f64> {
 
 /// A list of strings (`text-font`). Shared, so evaluating a constant
 /// property is a reference-count increment rather than a deep copy.
+impl sealed::Sealed for Arc<[String]> {}
+
 impl PropertyValue for Arc<[String]> {
     const TYPE_NAME: &'static str = "array of strings";
 
@@ -372,6 +391,8 @@ macro_rules! string_enum {
                 match s { $($text => Some(Self::$variant),)+ _ => None }
             }
         }
+
+        impl sealed::Sealed for $name {}
 
         impl PropertyValue for $name {
             const TYPE_NAME: &'static str = stringify!($name);

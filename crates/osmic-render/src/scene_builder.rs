@@ -389,13 +389,9 @@ fn label_style(style: &SymbolStyle) -> LabelStyle {
 }
 
 fn label_candidate(style: &SymbolStyle, anchor: LabelAnchor, rank: u32) -> LabelCandidate {
-    LabelCandidate {
-        text: style.text.clone(),
-        anchor,
-        style: label_style(style),
-        layer_rank: rank,
-        sort_key: style.sort_key,
-    }
+    LabelCandidate::new(style.text.clone(), anchor, label_style(style))
+        .with_layer_rank(rank)
+        .with_sort_key(style.sort_key)
 }
 
 // --- geometry ---------------------------------------------------------

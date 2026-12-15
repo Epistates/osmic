@@ -18,6 +18,7 @@ type JsonMap = Map<String, Json>;
 
 /// A vector tile source.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct VectorSource {
     /// TileJSON or `pmtiles://` URL.
     pub url: Option<String>,
@@ -136,6 +137,7 @@ impl VectorSource {
 
 /// `background` layer properties.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct BackgroundLayer {
     /// `background-color`.
     pub color: Option<Property<Color>>,
@@ -145,6 +147,7 @@ pub struct BackgroundLayer {
 
 /// `fill` layer properties.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct FillLayer {
     /// `fill-color`.
     pub color: Option<Property<Color>>,
@@ -154,6 +157,7 @@ pub struct FillLayer {
 
 /// `line` layer properties.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct LineLayer {
     /// `line-cap`.
     pub cap: Option<Property<LineCap>>,
@@ -171,6 +175,7 @@ pub struct LineLayer {
 
 /// `circle` layer properties.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct CircleLayer {
     /// `circle-radius`, in pixels.
     pub radius: Option<Property<f64>>,
@@ -188,6 +193,7 @@ pub struct CircleLayer {
 
 /// `symbol` layer properties (text labels only; icons are unsupported).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct SymbolLayer {
     /// `symbol-placement`.
     pub placement: Option<Property<SymbolPlacement>>,
@@ -226,6 +232,7 @@ pub struct SymbolLayer {
 
 /// A fill with its resolved paint.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct FillStyle {
     /// Fill color with `fill-opacity` folded into alpha.
     pub color: Color,
@@ -233,6 +240,7 @@ pub struct FillStyle {
 
 /// A line with its resolved paint and layout.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LineStyle {
     /// Line color with `line-opacity` folded into alpha.
     pub color: Color,
@@ -248,6 +256,7 @@ pub struct LineStyle {
 
 /// A circle with its resolved paint.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct CircleStyle {
     /// Radius in logical pixels.
     pub radius: f32,
@@ -261,6 +270,7 @@ pub struct CircleStyle {
 
 /// A symbol (text label) with its resolved paint and layout.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SymbolStyle {
     /// Where labels attach.
     pub placement: SymbolPlacement,
@@ -464,6 +474,7 @@ impl LayerKind {
 
 /// One style layer.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Layer {
     /// Unique layer id.
     pub id: String,
@@ -540,6 +551,7 @@ impl Layer {
 /// server) can rewrite it freely; it is validated on parse and exposed typed
 /// through [`Style::vector_source`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Style {
     /// Style spec version; always 8.
     pub version: u8,

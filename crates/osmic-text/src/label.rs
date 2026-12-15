@@ -137,6 +137,7 @@ impl LabelStyle {
 
 /// A label that may or may not fit.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LabelCandidate {
     /// The text, on one line.
     pub text: String,
@@ -148,6 +149,33 @@ pub struct LabelCandidate {
     pub layer_rank: u32,
     /// Secondary priority within a rank: lower sort keys are placed first.
     pub sort_key: f32,
+}
+
+impl LabelCandidate {
+    /// A candidate in rank 0 with sort key 0.
+    pub fn new(text: impl Into<String>, anchor: LabelAnchor, style: LabelStyle) -> Self {
+        Self {
+            text: text.into(),
+            anchor,
+            style,
+            layer_rank: 0,
+            sort_key: 0.0,
+        }
+    }
+
+    /// Set the primary priority (lower ranks are placed first).
+    #[must_use]
+    pub fn with_layer_rank(mut self, layer_rank: u32) -> Self {
+        self.layer_rank = layer_rank;
+        self
+    }
+
+    /// Set the secondary priority within a rank (lower keys first).
+    #[must_use]
+    pub fn with_sort_key(mut self, sort_key: f32) -> Self {
+        self.sort_key = sort_key;
+        self
+    }
 }
 
 /// One glyph of a placed label.
@@ -163,6 +191,7 @@ pub struct PlacedGlyph {
 
 /// A label that was accepted.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PlacedLabel {
     /// Index of the originating [`LabelCandidate`].
     pub candidate: usize,
