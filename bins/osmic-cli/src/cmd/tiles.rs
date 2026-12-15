@@ -15,7 +15,7 @@ use osmic_tiles::pmtiles::ArchiveInfo;
 use osmic_tiles::{AttributeMode, MvtEncoder, TileEncoder, TileGenerator, TileGeneratorConfig};
 
 use super::{check_output, claim_node_store, fmt_bytes, fmt_count, write_file};
-use crate::args::{ZoomRange, parse_filter, parse_node_store};
+use crate::args::{ZoomRange, parse_filter, parse_node_store, parse_positive};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Format {
@@ -75,7 +75,7 @@ pub struct TilesArgs {
     pub max_tile_bytes: usize,
 
     /// Memory for sorting rendered tile data before it spills to disk (MiB)
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, value_parser = parse_positive::<usize>)]
     pub memory_mb: usize,
 
     /// Directory for temporary sort files (default: system temp dir)
@@ -159,6 +159,13 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     }
     crate::cleanup::register_dir(&temp_parent);
     let config = generator_config(&args, temp_parent);
+    // Reject a bad configuration (and an unsupported format) before the
+    // input is read: GeoJSON is loaded whole before the generator exists.
+    TileGenerator::new(
+        config.clone(),
+        make_encoder(args.format)?,
+        Arc::new(TagStore::new()),
+    )?;
 
     eprintln!("Input:   {}", args.input.display());
     eprintln!("Output:  {}", args.output.display());

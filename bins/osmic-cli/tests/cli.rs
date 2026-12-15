@@ -311,6 +311,42 @@ fn impossible_outputs_fail_before_any_work() {
 }
 
 #[test]
+fn zero_limits_are_usage_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pbf = fixture(dir.path());
+    osmic()
+        .arg("generate-tiles")
+        .arg(&pbf)
+        .arg(dir.path().join("z.pmtiles"))
+        .args(["--memory-mb", "0"])
+        .assert()
+        .code(2);
+    for flag in ["--max-diffs", "--max-diff-mb", "--timeout"] {
+        osmic()
+            .arg("update")
+            .arg(&pbf)
+            .args([flag, "0"])
+            .assert()
+            .code(2);
+    }
+}
+
+#[test]
+fn a_bad_tile_config_is_reported_before_the_geojson_is_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("broken.geojson");
+    std::fs::write(&input, b"{ this is not json").expect("write");
+    osmic()
+        .arg("generate-tiles")
+        .arg(&input)
+        .arg(dir.path().join("x.pmtiles"))
+        .args(["--extent", "0"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("extent"));
+}
+
+#[test]
 fn usage_and_runtime_errors_have_distinct_exit_codes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pbf = fixture(dir.path());

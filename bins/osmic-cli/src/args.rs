@@ -124,6 +124,21 @@ pub fn parse_meters(s: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("'{s}' is not a non-negative distance"))
 }
 
+/// An integer of at least 1, for counts, sizes and timeouts where 0 would
+/// mean "do nothing" or "fail at once".
+pub fn parse_positive<T>(s: &str) -> Result<T, String>
+where
+    T: FromStr + Default + PartialEq,
+{
+    let n: T = s
+        .parse()
+        .map_err(|_| format!("'{s}' is not a positive whole number"))?;
+    if n == T::default() {
+        return Err("must be at least 1".into());
+    }
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +199,15 @@ mod tests {
         assert!(parse_node_store("file::20").is_err(), "empty path");
         assert!(parse_node_store("dense:-1").is_err());
         assert!(parse_node_store("bogus").is_err());
+    }
+
+    #[test]
+    fn positive_numbers() {
+        assert_eq!(parse_positive::<u64>("5"), Ok(5));
+        assert!(parse_positive::<u64>("0").is_err());
+        assert!(parse_positive::<usize>("0").is_err());
+        assert!(parse_positive::<u64>("-1").is_err());
+        assert!(parse_positive::<u64>("x").is_err());
     }
 
     #[test]
