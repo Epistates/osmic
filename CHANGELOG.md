@@ -2,6 +2,69 @@
 
 All notable changes to this project are documented here.
 
+## 0.2.1 - 2026-12-15
+
+Fixes and hardening from the post-release audit. No public API was removed
+or changed; the additions are listed below.
+
+### Added
+
+- `osmic-style`: `Style::from_json_lenient` and `Style::from_value_lenient`
+  load styles with constructs osmic can't draw (raster or extrusion layers,
+  `icon-*` and other unsupported properties, unsupported sources), skip
+  them and return each as a warning. `Invalid` input still fails, and
+  `from_json`/`from_value` are as strict as before.
+- `osmic-text`: `LabelCandidate::feature_id` and `with_feature_id`.
+- `osmic-tiles`: `reader::open_file` and `FileArchiveReader` read archives
+  with positioned file reads; `DEDUP_MAX_TILE_BYTES`.
+- `osmic-osm`: `TagStore::with_key_limit` and `DEFAULT_KEY_LIMIT`.
+- `osmic-repl`: `ReplError::RestrictedHost`, `ClientOptions::allow_local_hosts`
+  and `check_public_host`.
+- A release workflow that publishes to crates.io with Trusted Publishing
+  (see `RELEASING.md`).
+
+### Changed
+
+- `osmic-viewer` and `render-static` load styles leniently and log each
+  skipped construct instead of refusing the style.
+- `osmic serve` reads archives with positioned file reads instead of a
+  memory map. Disk reads no longer block async workers, and an archive
+  truncated in place gives 500s instead of crashing the server.
+- The PMTiles writer only deduplicates tiles up to 1 KiB, so its memory no
+  longer grows with every distinct tile. Archives from typical inputs are
+  byte-identical; identical consecutive tiles over 1 KiB are now stored
+  separately.
+- `osmic update` refuses a replication URL from the input file's header when
+  its host is `localhost` or a loopback, private, link-local or other
+  non-public address. Pass `--server` to use such a host.
+- Errors from `osmic-repl` quote remote text as a short snippet with control
+  characters removed.
+- `osmic tiles --style` writes the style before the archive, so a failed
+  style write leaves no archive.
+- `osmic-app`: a plugin whose `build` fails or panics now gets `cleanup` too,
+  like one whose `finish` fails. Plugins must handle cleanup after a partial
+  build.
+- With `SceneOptions::clip` set, a point label is placed only by the tile
+  that owns the point.
+
+### Fixed
+
+- Labels no longer repeat when a view is composed from several tiles: a
+  polygon, line-midpoint or `line-center` label is placed once per feature,
+  and a point label once per point. `SkiaBackend::render_labels` no longer
+  drops candidate fields.
+- A GeoJSON feature with a malformed geometry is counted as invalid instead
+  of failing the whole load. A bare numeric feature id takes the element
+  type of its geometry (node, way or relation), so a polygon can't collide
+  with a node.
+- Duplicate tag keys classify by the first value, matching `Tags::get` and
+  libosmium.
+- `TagStore::intern_tags` stops adding keys at `DEFAULT_KEY_LIMIT` (about 8
+  million), so a hostile file can't grow the interner without bound.
+- `DenseNodeStore::create` refuses to overwrite a non-empty file when the
+  filesystem can't lock it. The docs now say that a file-backed store dies
+  with SIGBUS if the disk fills, and that it isn't sparse on Windows.
+
 ## 0.2.0 - 2026-12-14
 
 This release rewrites most of the pipeline for correctness and scale. On the
