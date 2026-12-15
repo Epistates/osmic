@@ -73,7 +73,8 @@ impl Color {
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#').unwrap_or(hex);
         // Byte-indexed slicing below is only valid on ASCII input.
-        if !hex.is_ascii() {
+        // `from_str_radix` also accepts a leading `+`; hex digits only.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         match hex.len() {
@@ -285,6 +286,13 @@ mod tests {
     fn from_hex_invalid_chars_returns_none() {
         assert!(Color::from_hex("#zzzzzz").is_none());
         assert!(Color::from_hex("#gg0000").is_none());
+    }
+
+    #[test]
+    fn from_hex_rejects_signs() {
+        for s in ["#+f0000", "+f0000", "#+f0", "#-f0000", "#ff+000ff"] {
+            assert_eq!(Color::from_hex(s), None, "{s}");
+        }
     }
 
     #[test]
