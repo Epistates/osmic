@@ -26,7 +26,7 @@ use std::sync::Arc;
 use osmic_core::Color;
 
 use crate::collision::{CollisionIndex, Rect};
-use crate::engine::{ShapedText, TextEngine};
+use crate::engine::{MAX_LABEL_SIDE, ShapedText, TextEngine, effective_halo};
 use crate::font::FontStack;
 
 /// Where a label is attached.
@@ -244,116 +244,6 @@ impl LabelPlacer {
             return None;
         }
         let padded = bounds.inflate(s.padding);
-        if !s.allow_overlap && self.index.collides(&padded) {
-            return None;
-        }
-        self.index.insert(padded);
-        let glyphs = (0..shaped.glyphs.len())
-            .map(|index| {
-                let c = shaped.glyph_center(index);
-                PlacedGlyph {
-                    index,
-                    center: [ox + c[0], oy + c[1]],
-                    angle: 0.0,
-                }
-            })
-            .collect();
-        Some(PlacedLabel {
-            candidate,
-            glyphs,
-            bounds,
-        })
-    }
-
-    fn place_line(
-        &mut self,
-        cand: &LabelCandidate,
-        candidate: usize,
-        shaped: &Arc<ShapedText>,
-        line: &[[f32; 2]],
-    ) -> Option<PlacedLabel> {
-        let line = finite_points(line);
-        // Each visible stretch is measured once; its reversed copy (for
-        // text that would read right to left) is built at most once.
-        let mut pieces: Vec<(Measured, Option<Measured>)> = clip_polyline(&line, &self.viewport)
-            .into_iter()
-            .map(|p| (Measured::new(p), None))
-            .collect();
-        // Prefer the longest visible stretch; the sort is stable so equal
-        // lengths keep input order.
-        pieces.sort_by(|a, b| b.0.total().total_cmp(&a.0.total()));
-
-        let s = &cand.style;
-        for (piece, reversed) in &mut pieces {
-            let length = piece.total();
-            if length < shaped.width {
-                continue;
-            }
-            for fraction in [0.5, 0.3, 0.7, 0.15, 0.85] {
-                let center =
-                    (length * fraction).clamp(shaped.width / 2.0, length - shaped.width / 2.0);
-                let Some(glyphs) =
-                    layout_on_line(piece, reversed, center, shaped, s.max_angle_degrees)
-                else {
-                    continue;
-                };
-                if let Some(label) = self.reserve_glyphs(cand, candidate, shaped, glyphs) {
-                    return Some(label);
-                }
-            }
-        }
-        None
-    }
-
-    /// MapLibre's `line-center`: the label follows the line, centred on
-    /// the middle of the whole line (not just its visible part). It is
-    /// dropped if it does not fit there.
-    fn place_line_center(
-        &mut self,
-        cand: &LabelCandidate,
-        candidate: usize,
-        shaped: &Arc<ShapedText>,
-        line: &[[f32; 2]],
-    ) -> Option<PlacedLabel> {
-        let line = Measured::new(finite_points(line));
-        let length = line.total();
-        if line.points.len() < 2 || length < shaped.width {
-            return None;
-        }
-        let glyphs = layout_on_line(
-            &line,
-            &mut None,
-            length / 2.0,
-            shaped,
-            cand.style.max_angle_degrees,
-        )?;
-        self.reserve_glyphs(cand, candidate, shaped, glyphs)
-    }
-
-    /// Accept a line label laid out as `glyphs` if it is in view and (unless
-    /// it may overlap) collides with nothing; reserve one rectangle per
-    /// glyph.
-    fn reserve_glyphs(
-        &mut self,
-        cand: &LabelCandidate,
-        candidate: usize,
-        shaped: &ShapedText,
-        glyphs: Vec<PlacedGlyph>,
-    ) -> Option<PlacedLabel> {
-        let s = &cand.style;
-        let rects: Vec<Rect> = glyphs
-            .iter()
-            .map(|g| glyph_rect(shaped, g).inflate(s.padding))
-            .collect();
-        let first = *rects.first()?;
-        let bounds = rects
-            .iter()
-            .skip(1)
-            .fold(first, |acc, r| acc.union(r))
-            .inflate(-s.padding);
-        if !bounds.overlaps(&self.viewport) {
-            return None;
-        }
         if !s.allow_overlap && self.index.collides(&padded) {
             return None;
         }
@@ -1124,6 +1014,29 @@ mod tests {
             let pieces = clip_polyline(&line, &rect);
             assert_eq!(pieces, vec![line]);
         }
+    }
+
+    #[test]
+    fn oversized_rotated_labels_do_not_reserve_space() {
+        // Too large to rasterise (more than 4096 px), so it must not block
+        // the label that follows.
+        let mut engine = test_engine();
+        let mut placer = LabelPlacer::new(Rect::new(0.0, 0.0, 20000.0, 20000.0));
+        let big = LabelCandidate {
+            text: "Wide wide text".into(),
+            anchor: LabelAnchor::Line(vec![[100.0, 100.0], [15000.0, 15000.0]]),
+            style: LabelStyle {
+                font_size: 1000.0,
+                padding: 0.0,
+                ..LabelStyle::default()
+            },
+            layer_rank: 0,
+            sort_key: 0.0,
+        };
+        let small = cand("Hi", [7500.0, 7500.0], 1);
+        let placed = placer.place(&mut engine, &[big, small]);
+        assert_eq!(placed.len(), 1, "{placed:?}");
+        assert_eq!(placed[0].candidate, 1);
     }
 
     #[test]
