@@ -192,8 +192,8 @@ impl App {
 
     /// Build and finish every plugin (see [`Plugin`]). Idempotent.
     ///
-    /// If building fails, the plugins built so far are cleaned up and the
-    /// app can no longer be used. Once the app is built, a later call only
+    /// If building fails, or a hook panics, the plugins built so far are
+    /// cleaned up and the app can no longer be used. Once the app is built, a later call only
     /// reports a plugin added since then
     /// ([`AppError::AddedAfterBuild`]); the built app stays usable.
     ///
@@ -212,6 +212,20 @@ impl App {
             self.cleanup_plugins();
             return Err(err);
         }
+        // A hook that panics (caught by the caller) must not leave the app
+        // looking half-built: clean up and make it unusable, then go on
+        // unwinding.
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.build_plugins()));
+        match built {
+            Ok(result) => result,
+            Err(panic) => {
+                self.cleanup_plugins();
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
+    fn build_plugins(&mut self) -> Result<(), AppError> {
         self.state = State::Building;
         // Indexing (not iterating) picks up plugins added during the loop.
         while self.built < self.plugins.len() {
@@ -388,6 +402,47 @@ mod tests {
         }
         fn name(&self) -> &str {
             "Probe"
+        }
+    }
+
+    /// Panics in the given phase.
+    struct Panicker(Phase);
+
+    impl Plugin for Panicker {
+        fn build(&self, _app: &mut App) -> Result<(), BoxError> {
+            if self.0 == Phase::Build {
+                panic!("build exploded");
+            }
+            Ok(())
+        }
+        fn finish(&self, _app: &mut App) -> Result<(), BoxError> {
+            if self.0 == Phase::Finish {
+                panic!("finish exploded");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panicking_hook_leaves_an_unusable_app() {
+        for phase in [Phase::Build, Phase::Finish] {
+            let log = Log::default();
+            let mut app = App::new();
+            app.add_plugin(Probe::<1>::new(&log))
+                .add_plugin(Panicker(phase));
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.build()));
+            assert!(caught.is_err(), "the panic propagates");
+            assert!(
+                matches!(app.build(), Err(AppError::CleanedUp)),
+                "{phase:?}: a later build must not report a built app"
+            );
+            drop(app);
+            let entries = log.take();
+            assert_eq!(
+                entries.iter().filter(|e| *e == "cleanup 1").count(),
+                1,
+                "{entries:?}"
+            );
         }
     }
 
