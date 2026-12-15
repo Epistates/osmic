@@ -228,11 +228,10 @@ pub fn render_overlay(engine: &mut TextEngine, input: &OverlayInput<'_>, pixels:
                     ((t.offset[1] + f64::from(p[1]) * t.scale) as f32) * scale,
                 ]
             };
-            candidates.push(LabelCandidate {
-                anchor: label.anchor.map(to_screen),
-                style: label.style.scaled(scale),
-                ..label.clone()
-            });
+            let mut scaled = label.clone();
+            scaled.anchor = label.anchor.map(to_screen);
+            scaled.style = label.style.scaled(scale);
+            candidates.push(scaled);
         }
     }
     let placed = placer.place(engine, &candidates);
@@ -531,13 +530,12 @@ mod tests {
     }
 
     fn label(text: &str, at: [f32; 2], rank: u32) -> LabelCandidate {
-        LabelCandidate {
-            text: text.into(),
-            anchor: LabelAnchor::Point(at),
-            style: LabelStyle::new(12.0, Color::BLACK),
-            layer_rank: rank,
-            sort_key: 0.0,
-        }
+        LabelCandidate::new(
+            text,
+            LabelAnchor::Point(at),
+            LabelStyle::new(12.0, Color::BLACK),
+        )
+        .with_layer_rank(rank)
     }
 
     fn ink(pixels: &[u8], w: u32) -> Vec<(u32, u32)> {

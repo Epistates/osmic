@@ -69,7 +69,7 @@ fn a_loaded_tile_renders_with_style_colors_and_labels() {
     ];
 
     let style = osmic_style::default_style();
-    let data = TileData::build(tile, &features, &style);
+    let data = TileData::build(tile, &features, &style, 0);
 
     let camera = Camera::new(
         (bb.min_lon + bb.max_lon) / 2.0,

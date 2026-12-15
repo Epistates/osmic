@@ -248,6 +248,7 @@ fn pairs_property<'a, K: AsRef<str>, V: AsRef<str>>(
 
 /// Everything an expression can observe.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct EvalContext<'a> {
     /// Map zoom (MapLibre convention: 512-px tiles).
     pub zoom: f64,

@@ -18,7 +18,12 @@
 //!   `text-field/font/size/transform/anchor/offset/padding/allow-overlap/
 //!   max-angle/rotation-alignment`, `text-color/halo-color/halo-width/opacity`.
 //! * **Expressions**: see [`Expr`]. Layer filters may also use the legacy
-//!   filter syntax.
+//!   filter syntax, and property values the legacy zoom functions
+//!   (`{"base": 1.4, "stops": [[10, 1], [20, 5]]}`), which become
+//!   `interpolate` (numbers, colors) or `step` expressions. Legacy property,
+//!   categorical, identity and composite functions are unsupported.
+//! * **Ignored style keys**: `sprite`, `light`, `transition` and `id` have no
+//!   effect on what is drawn here and are dropped on parse.
 //!
 //! Anything else — other layer types, other properties, other expression
 //! operators — fails to parse with a [`StyleError::Unsupported`] naming the

@@ -27,7 +27,7 @@ const SHAPE_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(8192).expect("non-z
 const FONT_CACHE_LIMIT: usize = 256;
 
 /// Largest label bitmap, per side, that will be rasterised.
-const MAX_LABEL_SIDE: i64 = 4096;
+pub(crate) const MAX_LABEL_SIDE: i64 = 4096;
 
 /// Largest font size, in pixels, that is shaped; larger text is empty.
 /// (Glyph bitmaps grow with the square of the size.)
@@ -85,7 +85,7 @@ pub fn max_halo_width(font_size: f32) -> f32 {
 }
 
 /// `halo_width` limited to `[0, max_halo_width(font_size)]`; NaN is 0.
-fn effective_halo(halo_width: f32, font_size: f32) -> f32 {
+pub(crate) fn effective_halo(halo_width: f32, font_size: f32) -> f32 {
     if halo_width > 0.0 {
         halo_width.min(max_halo_width(font_size))
     } else {

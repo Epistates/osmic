@@ -13,6 +13,7 @@ pub use osmic_style::{LineCap, LineJoin};
 
 /// A styled, projected drawing.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SceneGraph {
     /// Color the canvas is cleared to.
     pub background: Color,
@@ -48,6 +49,7 @@ impl SceneGraph {
 
 /// The primitives of one style layer.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RenderLayer {
     /// Layers draw in ascending `z_order` (ties keep their order); for
     /// scenes built from a style it is the layer's index in the style.

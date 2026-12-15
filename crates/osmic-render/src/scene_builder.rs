@@ -61,6 +61,13 @@ impl SceneOptions {
             .with_clip([0.0, 0.0, size, size])
     }
 
+    /// Evaluate the style at `zoom` instead (for a tile shown beyond its
+    /// own zoom, where the style should follow the camera).
+    pub fn with_zoom(mut self, zoom: f64) -> Self {
+        self.zoom = zoom;
+        self
+    }
+
     /// Drop primitives entirely outside `rect` (`[x0, y0, x1, y1]`).
     pub fn with_cull(mut self, rect: [f32; 4]) -> Self {
         self.cull = Some(rect);
@@ -389,13 +396,9 @@ fn label_style(style: &SymbolStyle) -> LabelStyle {
 }
 
 fn label_candidate(style: &SymbolStyle, anchor: LabelAnchor, rank: u32) -> LabelCandidate {
-    LabelCandidate {
-        text: style.text.clone(),
-        anchor,
-        style: label_style(style),
-        layer_rank: rank,
-        sort_key: style.sort_key,
-    }
+    LabelCandidate::new(style.text.clone(), anchor, label_style(style))
+        .with_layer_rank(rank)
+        .with_sort_key(style.sort_key)
 }
 
 // --- geometry ---------------------------------------------------------
