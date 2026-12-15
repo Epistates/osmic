@@ -109,6 +109,7 @@ fn a_loaded_tile_renders_with_style_colors_and_labels() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut renderer = Renderer::new(device, queue, format, false, 4, size);
 

@@ -103,10 +103,8 @@ pub async fn open(path: &Path, directory_cache: u64) -> Result<ArchiveReader, Op
     let backend = MmapBackend::try_from(path)
         .await
         .map_err(|e| OpenArchiveError::read(path, e))?;
-    let cache = MokaCache {
-        cache: moka::future::Cache::new(directory_cache.max(1)),
-    };
-    AsyncPmTilesReader::try_from_cached_source(backend, cache)
+    let cache = MokaCache::new(directory_cache.max(1));
+    AsyncPmTilesReader::try_from_source_and_cache(backend, cache)
         .await
         .map_err(|e| OpenArchiveError::read(path, e))
 }

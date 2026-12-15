@@ -202,14 +202,14 @@ impl PmTilesArchive {
         let b = options.bounds;
         let center = b.center();
         let writer = PmTilesWriter::new(tile_type)
-            .tile_compression(tile_compression)
+            .precompressed(tile_compression)
             .internal_compression(Compression::Gzip)
             .min_zoom(options.min_zoom)
             .max_zoom(options.max_zoom)
             .bounds(b.min_lon, b.min_lat, b.max_lon, b.max_lat)
             .center(center.lon, center.lat)
             .center_zoom(options.min_zoom.midpoint(options.max_zoom))
-            .metadata(&options.metadata.to_string())
+            .metadata(options.metadata.to_string())
             .create(file)
             .map_err(archive_err)?;
         info!(path = %path.display(), "Writing PMTiles archive");
@@ -234,7 +234,7 @@ impl PmTilesArchive {
             )));
         }
         self.last_tile_id = Some(id);
-        self.writer.add_raw_tile(pm, data).map_err(archive_err)?;
+        self.writer.add_tile(pm, data).map_err(archive_err)?;
         self.tiles += 1;
         Ok(())
     }

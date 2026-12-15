@@ -16,14 +16,14 @@ osmic-core = { workspace = true }
 osmic-osm = { workspace = true, features = ["native"] }
 flate2 = { workspace = true }
 # Timestamps only: no time zone database.
-jiff = { version = "0.2.38", default-features = false, features = ["std"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 rayon = { workspace = true }
 osmpbf = { workspace = true }
 quick-xml = "0.42"
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-ureq = "3.4"
+ureq = "3.6"
 
 [dev-dependencies]
 osmpbf = { workspace = true }

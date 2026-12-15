@@ -65,7 +65,7 @@ pub fn choose_surface_format(
     formats
         .iter()
         .copied()
-        .find(|f| !f.is_srgb())
+        .find(|f| !f.has_srgb_suffix())
         .map(|f| (f, false))
         .or_else(|| formats.first().map(|f| (*f, true)))
 }

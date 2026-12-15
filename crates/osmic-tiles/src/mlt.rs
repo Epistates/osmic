@@ -9,7 +9,7 @@ use geo_types::{
     Coord, Geometry as GeoGeometry, LineString, MultiLineString, MultiPoint, MultiPolygon, Point,
     Polygon,
 };
-use mlt_core::encoder::EncoderConfig;
+use mlt_core::encoder::{EncoderConfig, Profile};
 use mlt_core::{MltError, PropKind, PropValue, TileLayer as MltLayer};
 
 use crate::encode::{TileEncoder, TileFormat};
@@ -105,7 +105,7 @@ impl TileEncoder for MltEncoder {
                 row.id(f.id);
                 for (k, v) in &f.attributes {
                     if let Some(i) = columns.iter().position(|c| c == k) {
-                        row.property(column_keys[i], PropValue::Str(Some(v.clone())))
+                        row.property(column_keys[i], PropValue::Str(Some(v.as_str().into())))
                             .map_err(encode_err)?;
                     }
                 }
@@ -115,7 +115,11 @@ impl TileEncoder for MltEncoder {
             if layer.feature_count() == 0 {
                 continue;
             }
-            out.extend(layer.encode(EncoderConfig::default()).map_err(encode_err)?);
+            out.extend(
+                layer
+                    .encode(EncoderConfig::from_profile(Profile::default()))
+                    .map_err(encode_err)?,
+            );
         }
         Ok(out)
     }
