@@ -56,6 +56,8 @@ struct CachedTile {
     gpu: Option<GpuTile>,
     labels: Vec<LabelCandidate>,
     pois: Vec<Poi>,
+    /// The zoom the style was evaluated at (see [`style_zoom`]).
+    style_zoom: u8,
     weight: usize,
 }
 
@@ -167,7 +169,12 @@ impl App {
     /// Returns whether anything arrived.
     fn drain_loader(&mut self) -> bool {
         let mut any = false;
-        while let Some(LoadedTile { coord, result }) = self.loader.try_recv() {
+        while let Some(LoadedTile {
+            coord,
+            style_zoom,
+            result,
+        }) = self.loader.try_recv()
+        {
             any = true;
             let entry = match result {
                 Ok(Some(data)) => {
@@ -180,13 +187,14 @@ impl App {
                         gpu,
                         labels: data.labels,
                         pois: data.pois,
+                        style_zoom: data.style_zoom,
                         weight,
                     }
                 }
-                Ok(None) => empty_tile(),
+                Ok(None) => empty_tile(style_zoom),
                 Err(e) => {
                     warn!(%coord, "tile unavailable: {e}");
-                    empty_tile()
+                    empty_tile(style_zoom)
                 }
             };
             // Evicted tiles drop their GPU buffers here.
@@ -210,6 +218,8 @@ impl App {
         let scale = self.controller.scale_factor();
         let tile_zoom = camera.tile_zoom(self.max_zoom);
         let visible = camera.visible_tiles(tile_zoom, 0.0);
+        let style_zoom = style_zoom(&camera, tile_zoom);
+        self.loader.set_style_zoom(style_zoom);
 
         // Arrivals must not evict what is on screen (or standing in for
         // it): a view needing more than the budget would reload its own
@@ -229,7 +239,13 @@ impl App {
             .visible_tiles(tile_zoom, PREFETCH_MARGIN)
             .into_iter()
             .map(|v| v.coord)
-            .filter(|c| !self.cache.contains(c))
+            // Tiles built for another style zoom stay drawn until their
+            // replacement arrives.
+            .filter(|c| {
+                self.cache
+                    .peek(c)
+                    .is_none_or(|t| t.style_zoom != style_zoom)
+            })
             .collect();
         self.loader.request(&wanted);
 
@@ -310,7 +326,7 @@ impl App {
                     tile,
                     uniform: tile_draw_uniform(
                         item.transform,
-                        item.source.z.get(),
+                        self.cache.peek(&item.source)?.style_zoom,
                         camera.zoom(),
                         logical,
                         gpu.renderer().linearize(),
@@ -339,11 +355,20 @@ impl App {
     }
 }
 
-fn empty_tile() -> CachedTile {
+/// The integer zoom the style is evaluated at for tiles of `tile_zoom`:
+/// their own, or the camera's once it is zoomed in past the archive's
+/// deepest tiles, so line widths and minzoom-gated layers keep following
+/// the camera there.
+fn style_zoom(camera: &Camera, tile_zoom: u8) -> u8 {
+    tile_zoom.max(camera.zoom().floor() as u8)
+}
+
+fn empty_tile(style_zoom: u8) -> CachedTile {
     CachedTile {
         gpu: None,
         labels: Vec::new(),
         pois: Vec::new(),
+        style_zoom,
         weight: 64,
     }
 }
