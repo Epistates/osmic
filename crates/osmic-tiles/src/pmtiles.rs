@@ -5,12 +5,18 @@
 //! never leaves a truncated archive at the destination path. Tiles must be
 //! added in strictly increasing tile-id (Hilbert) order, which yields a
 //! clustered archive with run-length–encoded duplicates.
+//!
+//! Identical tiles are stored once, but only tiles of at most
+//! [`DEDUP_MAX_TILE_BYTES`] are candidates. Repeated tiles (open ocean, a
+//! single full-tile fill) are tiny, while remembering every distinct tile of
+//! a planet-scale run would cost 32 bytes or more of memory per tile.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use pmtiles::{Compression, PmTilesStreamWriter, PmTilesWriter, TileId, TileType};
+use pmtiles::{CallerKey, Compression, PmTilesStreamWriter, PmTilesWriter, TileId, TileType};
+use twox_hash::XxHash3_128;
 use tracing::info;
 
 use osmic_core::{BBox, TileCoord};
@@ -196,9 +202,17 @@ impl ArchiveOptions {
     }
 }
 
+/// Largest tile, in stored (compressed) bytes, that is considered for
+/// deduplication.
+///
+/// Tiles above this size are written as they come and never remembered, which
+/// keeps writer memory proportional to the number of *small* distinct tiles
+/// rather than to every tile. The same cut-off is used by Planetiler.
+pub const DEDUP_MAX_TILE_BYTES: usize = 1024;
+
 /// A PMTiles archive being written.
 pub struct PmTilesArchive {
-    writer: PmTilesStreamWriter<File>,
+    writer: PmTilesStreamWriter<File, CallerKey<u128>>,
     temp: tempfile::NamedTempFile,
     path: PathBuf,
     overwrite: bool,
@@ -237,6 +251,7 @@ impl PmTilesArchive {
             .unwrap_or_else(BBox::world);
         let center = b.center();
         let writer = PmTilesWriter::new(tile_type)
+            .dedup_by_key::<u128>()
             .precompressed(tile_compression)
             .internal_compression(Compression::Gzip)
             .min_zoom(options.min_zoom)
@@ -269,7 +284,10 @@ impl PmTilesArchive {
             )));
         }
         self.last_tile_id = Some(id);
-        self.writer.add_tile(pm, data).map_err(archive_err)?;
+        // A 128-bit hash makes accidental collisions negligible; only small
+        // tiles are keyed (see `DEDUP_MAX_TILE_BYTES`).
+        let key = (data.len() <= DEDUP_MAX_TILE_BYTES).then(|| XxHash3_128::oneshot(data));
+        self.writer.add_tile(pm, data, key).map_err(archive_err)?;
         self.tiles += 1;
         Ok(())
     }
@@ -348,6 +366,35 @@ mod tests {
             0,
             "temp removed"
         );
+    }
+
+    #[test]
+    fn only_small_tiles_are_deduplicated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let size = |small: bool| {
+            let path = dir.path().join(format!("{small}.pmtiles"));
+            let mut a = PmTilesArchive::create(&path, &options(false)).expect("create");
+            let len = if small {
+                DEDUP_MAX_TILE_BYTES
+            } else {
+                DEDUP_MAX_TILE_BYTES + 1
+            };
+            let tile = vec![7u8; len];
+            // Two identical tiles separated by a different one, so the
+            // repeat is not a run of the previous entry.
+            a.add_tile(TileCoord::new(0, 0, Zoom::clamped(0)), &tile)
+                .expect("add");
+            a.add_tile(TileCoord::new(0, 0, Zoom::clamped(1)), b"other")
+                .expect("add");
+            a.add_tile(TileCoord::new(1, 0, Zoom::clamped(1)), &tile)
+                .expect("add");
+            a.finalize().expect("finalize");
+            std::fs::metadata(&path).expect("stat").len()
+        };
+        let (small, big) = (size(true), size(false));
+        // The small repeat is stored once; the big one twice.
+        let extra = (DEDUP_MAX_TILE_BYTES + 1) as u64;
+        assert!(big >= small + extra - 8, "small={small} big={big}");
     }
 
     #[test]

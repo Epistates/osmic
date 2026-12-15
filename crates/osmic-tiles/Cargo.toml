@@ -13,7 +13,7 @@ description = "Vector tile pipeline: render OSM features into MVT/MLT tiles via 
 
 [features]
 default = ["native"]
-native = ["dep:rayon", "dep:pmtiles", "dep:tempfile", "osmic-osm/native"]
+native = ["dep:rayon", "dep:pmtiles", "dep:tempfile", "dep:twox-hash", "osmic-osm/native"]
 # MapLibre Tile output. `mlt-core` tracks the evolving MLT spec and needs
 # Rust 1.98, above this crate's MSRV.
 mlt = ["dep:mlt-core"]
@@ -31,6 +31,7 @@ rayon = { workspace = true, optional = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
+twox-hash = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
