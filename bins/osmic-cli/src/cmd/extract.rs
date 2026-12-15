@@ -12,7 +12,7 @@ use osmic_extract::{
 };
 use osmic_osm::{NodeStorage, TagFilter};
 
-use super::{check_output, fmt_count};
+use super::{check_output, claim_node_store, fmt_count};
 use crate::args::{parse_bbox, parse_filter, parse_meters, parse_node_store};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -47,7 +47,7 @@ pub struct ExtractArgs {
     pub require_name: bool,
 
     /// Keep only entities inside min_lon,min_lat,max_lon,max_lat
-    #[arg(long, short, value_parser = parse_bbox)]
+    #[arg(long, short, value_parser = parse_bbox, allow_hyphen_values = true)]
     pub bbox: Option<BBox>,
 
     /// Merge same-named entities closer than this many meters (0 disables)
@@ -64,10 +64,13 @@ pub struct ExtractArgs {
     pub no_csv_sanitize: bool,
 
     /// Node location storage: sparse, dense[:MAX_ID] or file:PATH[:MAX_ID]
+    /// (a memory-mapped file instead of RAM, recreated on every run and
+    /// deleted afterwards). End a PATH that itself ends in :DIGITS with a
+    /// colon, e.g. file:/mnt/a:2024:
     #[arg(long, default_value = "sparse", value_parser = parse_node_store)]
     pub node_store: NodeStorage,
 
-    /// Overwrite the output file
+    /// Overwrite the output file (and an existing --node-store file)
     #[arg(long)]
     pub force: bool,
 }
@@ -88,7 +91,8 @@ pub fn run(args: ExtractArgs) -> anyhow::Result<()> {
             }
         },
     };
-    check_output(&args.output, args.force)?;
+    check_output(&args.output, args.force, &[("input", &args.input)])?;
+    let _store = claim_node_store(&args.node_store, args.force)?;
 
     let include = args.tags.clone().unwrap_or_else(TagFilter::everything);
     let filter = match args.exclude_tags.clone() {

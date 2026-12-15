@@ -9,6 +9,7 @@ use clap::Args;
 use osmic_repl::{ClientOptions, UpdateOptions, update_pbf};
 
 use super::{check_output, fmt_count};
+use crate::args::parse_positive;
 
 #[derive(Debug, Args)]
 pub struct UpdateArgs {
@@ -33,15 +34,15 @@ pub struct UpdateArgs {
     pub sequence: Option<u64>,
 
     /// Maximum diffs to apply in one run
-    #[arg(long, default_value_t = 1440)]
+    #[arg(long, default_value_t = 1440, value_parser = parse_positive::<u64>)]
     pub max_diffs: u64,
 
     /// Maximum size of one downloaded diff (MiB)
-    #[arg(long, default_value_t = 1024)]
+    #[arg(long, default_value_t = 1024, value_parser = parse_positive::<u64>)]
     pub max_diff_mb: u64,
 
     /// Per-request timeout in seconds
-    #[arg(long, default_value_t = 300)]
+    #[arg(long, default_value_t = 300, value_parser = parse_positive::<u64>)]
     pub timeout: u64,
 
     /// Allow plain-HTTP replication servers (not recommended)
@@ -60,7 +61,7 @@ pub fn run(args: UpdateArgs) -> anyhow::Result<()> {
     }
     let output = match &args.output {
         Some(o) => {
-            check_output(o, args.force)?;
+            check_output(o, args.force, &[])?;
             o.clone()
         }
         None => {

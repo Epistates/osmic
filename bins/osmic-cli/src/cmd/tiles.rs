@@ -14,8 +14,8 @@ use osmic_osm::{
 use osmic_tiles::pmtiles::ArchiveInfo;
 use osmic_tiles::{AttributeMode, MvtEncoder, TileEncoder, TileGenerator, TileGeneratorConfig};
 
-use super::{check_output, fmt_bytes, fmt_count, write_file};
-use crate::args::{ZoomRange, parse_filter, parse_node_store};
+use super::{check_output, claim_node_store, fmt_bytes, fmt_count, write_file};
+use crate::args::{ZoomRange, parse_filter, parse_node_store, parse_positive};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Format {
@@ -75,7 +75,7 @@ pub struct TilesArgs {
     pub max_tile_bytes: usize,
 
     /// Memory for sorting rendered tile data before it spills to disk (MiB)
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, value_parser = parse_positive::<usize>)]
     pub memory_mb: usize,
 
     /// Directory for temporary sort files (default: system temp dir)
@@ -83,7 +83,9 @@ pub struct TilesArgs {
     pub tmp_dir: Option<PathBuf>,
 
     /// Node location storage: sparse, dense[:MAX_ID] or file:PATH[:MAX_ID]
-    /// (a memory-mapped file instead of RAM, recreated on every run)
+    /// (a memory-mapped file instead of RAM, recreated on every run and
+    /// deleted afterwards). End a PATH that itself ends in :DIGITS with a
+    /// colon, e.g. file:/mnt/a:2024:
     #[arg(long, default_value = "sparse", value_parser = parse_node_store)]
     pub node_store: NodeStorage,
 
@@ -104,7 +106,7 @@ pub struct TilesArgs {
     #[arg(long, default_value = "osmic")]
     pub name: String,
 
-    /// Overwrite existing output files
+    /// Overwrite existing output files (and an existing --node-store file)
     #[arg(long)]
     pub force: bool,
 }
@@ -121,10 +123,20 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     if !args.input.is_file() {
         bail!("input file {} does not exist", args.input.display());
     }
-    check_output(&args.output, args.force)?;
-    if let Some(style) = &args.style {
-        check_output(style, args.force)?;
+    let input = ("input", args.input.as_path());
+    match &args.style {
+        Some(style) => {
+            check_output(&args.output, args.force, &[input, ("style", style)])?;
+            check_output(style, args.force, &[input, ("output", &args.output)])?;
+        }
+        None => check_output(&args.output, args.force, &[input])?,
     }
+    // The node store is only used for PBF input.
+    let _store = if is_geojson(&args.input) {
+        None
+    } else {
+        claim_node_store(&args.node_store, args.force)?
+    };
     let layers = match &args.layers {
         Some(l) => LayerSet::from_names(l)?,
         None => LayerSet::all(),
@@ -147,6 +159,13 @@ pub fn run(args: TilesArgs) -> anyhow::Result<()> {
     }
     crate::cleanup::register_dir(&temp_parent);
     let config = generator_config(&args, temp_parent);
+    // Reject a bad configuration (and an unsupported format) before the
+    // input is read: GeoJSON is loaded whole before the generator exists.
+    TileGenerator::new(
+        config.clone(),
+        make_encoder(args.format)?,
+        Arc::new(TagStore::new()),
+    )?;
 
     eprintln!("Input:   {}", args.input.display());
     eprintln!("Output:  {}", args.output.display());
